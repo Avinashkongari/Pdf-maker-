@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.model.ImportedImage
 import com.example.model.PageNumberConfig
+import com.example.ui.components.FullScreenImageViewerDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.components.ThumbnailImage
 import com.example.ui.components.formatFileSize
@@ -84,6 +86,7 @@ fun ImageArrangementScreen(
     val scope = rememberCoroutineScope()
     var draggedItemId by remember { mutableStateOf<String?>(null) }
     var dragDeltaY by remember { mutableFloatStateOf(0f) }
+    var viewerInitialIndex by remember { mutableStateOf<Int?>(null) }
 
     Column(
         modifier = modifier
@@ -105,16 +108,16 @@ fun ImageArrangementScreen(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Arrange Page Order",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Long-press & drag any card, or use arrows",
+                            text = "Long-press & drag to reorder • Tap thumbnail to view",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -268,6 +271,8 @@ fun ImageArrangementScreen(
                                     .size(width = 52.dp, height = 72.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(CharcoalDeep)
+                                    .clickable { viewerInitialIndex = index }
+                                    .testTag("arrange_thumb_$index")
                             ) {
                                 ThumbnailImage(
                                     image = img,
@@ -379,5 +384,17 @@ fun ImageArrangementScreen(
                 Text("Preview ${images.size} Pages")
             }
         }
+    }
+
+    val openIndex = viewerInitialIndex
+    if (openIndex != null && images.isNotEmpty()) {
+        FullScreenImageViewerDialog(
+            images = images,
+            initialIndex = openIndex,
+            pageNumberConfig = pageNumberConfig,
+            onRotateImage = onRotateImage,
+            onRemoveImage = onRemoveImage,
+            onDismiss = { viewerInitialIndex = null }
+        )
     }
 }

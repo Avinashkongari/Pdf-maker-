@@ -253,6 +253,7 @@ fun ManhwaPdfMakerApp(
                                 isImporting = isImporting,
                                 pageNumberConfig = pdfConfig.pageNumberConfig,
                                 onImportUris = viewModel::importImages,
+                                onRotateImage = viewModel::rotateImage,
                                 onRemoveImage = viewModel::removeImage,
                                 onClearAll = viewModel::clearAllImages,
                                 onNavigateArrange = { navController.navigate(AppRoute.ImageArrangement) },

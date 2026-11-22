@@ -7,6 +7,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +45,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ImportedImage
 import com.example.model.PageNumberConfig
+import com.example.ui.components.FullScreenImageViewerDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.components.ThumbnailImage
 import com.example.ui.components.formatFileSize
@@ -71,12 +76,14 @@ fun ImageImportScreen(
     isImporting: Boolean,
     pageNumberConfig: PageNumberConfig,
     onImportUris: (List<Uri>) -> Unit,
+    onRotateImage: (String) -> Unit,
     onRemoveImage: (String) -> Unit,
     onClearAll: () -> Unit,
     onNavigateArrange: () -> Unit,
     onNavigatePreview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var viewerInitialIndex by remember { mutableStateOf<Int?>(null) }
     val maxPickerItems = remember {
         val sysLimit = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             runCatching { MediaStore.getPickImagesMaxLimit() }.getOrDefault(200)
@@ -121,16 +128,16 @@ fun ImageImportScreen(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Import Manhwa Pages",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Supports JPG, JPEG, PNG, WEBP • Lossless pipeline",
+                            text = "Supports JPG, JPEG, PNG, WEBP • Tap any image to view",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -228,7 +235,10 @@ fun ImageImportScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = CharcoalSurface),
                         border = BorderStroke(1.dp, CharcoalOutline),
-                        modifier = Modifier.testTag("imported_thumb_${index}")
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { viewerInitialIndex = index }
+                            .testTag("imported_thumb_${index}")
                     ) {
                         Column {
                             Box(
@@ -383,5 +393,17 @@ fun ImageImportScreen(
                 }
             }
         }
+    }
+
+    val openIndex = viewerInitialIndex
+    if (openIndex != null && images.isNotEmpty()) {
+        FullScreenImageViewerDialog(
+            images = images,
+            initialIndex = openIndex,
+            pageNumberConfig = pageNumberConfig,
+            onRotateImage = onRotateImage,
+            onRemoveImage = onRemoveImage,
+            onDismiss = { viewerInitialIndex = null }
+        )
     }
 }

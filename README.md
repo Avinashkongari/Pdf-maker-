@@ -13,6 +13,7 @@ A 100% offline, lossless Android studio application built with Kotlin, Jetpack C
    - Supports Android Photo Picker (`PickMultipleVisualMedia`) and Storage Access Framework (`OpenMultipleDocuments`) with zero broad storage permissions.
    - Supports JPG, JPEG, PNG, and WEBP.
    - Memory-safe thumbnail rendering (`Coil` downsampled previews) while inspecting original bounds & EXIF orientation via `inJustDecodeBounds = true`.
+   - Tap any imported image (in **Image Import** or **Arrange Order**) to open the full-screen viewer with automatic **Webtoon Scroll Strip** mode for tall vertical manhwa pages, **Fit View** with pinch/double-tap zoom, swipe navigation, 90° rotation, and delete.
    - Drag-and-drop reordering, sort by filename, reverse order, 90° rotation, and individual deletion.
 
 2. **Original Image Quality & Streaming Lossless PDF Engine**

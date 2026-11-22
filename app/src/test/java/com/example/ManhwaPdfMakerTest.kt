@@ -34,6 +34,7 @@ import com.example.model.PageNumberPosition
 import com.example.model.PageNumberPrefix
 import com.example.model.PdfExportConfig
 import com.example.model.PdfPageSizePreset
+import com.example.ui.screens.ImageImportScreen
 import com.example.ui.screens.OcrSettingsScreen
 import com.example.ui.screens.PdfSettingsScreen
 import com.example.ui.theme.ManhwaPdfMakerTheme
@@ -425,5 +426,51 @@ class ManhwaPdfMakerTest {
         assertNotNull(activity)
         assertEquals("com.axion.manhwapdfmaker", activity.packageName)
         controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun `test clicking imported image opens full screen viewer dialog`() {
+        val file = createSyntheticBitmapFile("790264.jpg", 552, 4096, Bitmap.CompressFormat.JPEG, 90)
+        val sampleImg = ImportedImage(
+            id = "tall_manhwa_1",
+            uriString = file.toURI().toString(),
+            cachedPath = file.absolutePath,
+            displayName = "790264.jpg",
+            mimeType = "image/jpeg",
+            widthPx = 552,
+            heightPx = 4096,
+            fileSizeBytes = file.length()
+        )
+        var rotatedId: String? = null
+
+        composeRule.setContent {
+            ManhwaPdfMakerTheme {
+                ImageImportScreen(
+                    images = listOf(sampleImg),
+                    isImporting = false,
+                    pageNumberConfig = PageNumberConfig(),
+                    onImportUris = {},
+                    onRotateImage = { rotatedId = it },
+                    onRemoveImage = {},
+                    onClearAll = {},
+                    onNavigateArrange = {},
+                    onNavigatePreview = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("imported_thumb_0").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("full_image_viewer_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("viewer_image_name").assertIsDisplayed()
+        composeRule.onNodeWithTag("viewer_mode_toggle").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("viewer_rotate_button").assertIsDisplayed().performClick()
+        assertEquals("tall_manhwa_1", rotatedId)
+
+        composeRule.onNodeWithTag("viewer_close_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("full_image_viewer_dialog").assertDoesNotExist()
     }
 }
