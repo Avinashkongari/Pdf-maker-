@@ -61,45 +61,70 @@ class PdfExportWorker(
         try {
             val images = payload.images
             val totalPages = images.size
-            val ocrEnabled = payload.ocrSettings.enabled
+            val searchableOcrEnabled = payload.config.enableOcrSearchablePdf
+            val shouldRunOcr = searchableOcrEnabled || payload.ocrSettings.enabled
 
-            // 1. Optional On-Device OCR Phase (only runs when ENABLE OCR == ON; never alters images/PDF)
+            // 1. Optional On-Device OCR Phase
+            // Runs offline only when OCR Searchable PDF or OCR text extraction is enabled.
+            // If OCR fails on any page or engine initialization, original images are still exported cleanly.
             var ocrResults: List<OcrPageResult> = emptyList()
-            if (ocrEnabled) {
+            if (shouldRunOcr) {
                 val ocrEngine = OnDeviceOcrEngine(applicationContext)
-                ocrResults = ocrEngine.recognizePages(
-                    images = images,
-                    ocrSettings = payload.ocrSettings,
-                    pageNumberConfig = payload.config.pageNumberConfig,
-                    isCancelled = { isStopped },
-                    onProgress = { page, total ->
-                        val pct = ((page.toFloat() / total) * 28f).toInt().coerceIn(0, 28)
-                        setProgress(
-                            progressData(
-                                status = ExportStatus.RUNNING,
-                                currentPage = page,
-                                totalPages = total,
-                                progressPct = pct,
-                                phase = "Running Offline OCR ($page/$total)...",
-                                ocrPagesDone = page
+                ocrResults = try {
+                    ocrEngine.recognizePages(
+                        images = images,
+                        ocrSettings = payload.ocrSettings,
+                        pageNumberConfig = payload.config.pageNumberConfig,
+                        forceRun = searchableOcrEnabled,
+                        isCancelled = { isStopped },
+                        onProgress = { page, total ->
+                            val pct = ((page.toFloat() / total) * 28f).toInt().coerceIn(0, 28)
+                            setProgress(
+                                progressData(
+                                    status = ExportStatus.RUNNING,
+                                    currentPage = page,
+                                    totalPages = total,
+                                    progressPct = pct,
+                                    phase = if (searchableOcrEnabled) {
+                                        "Running Offline Searchable OCR ($page/$total)..."
+                                    } else {
+                                        "Running Offline OCR ($page/$total)..."
+                                    },
+                                    ocrPagesDone = page
+                                )
                             )
-                        )
-                    }
-                )
-                settingsStore.saveOcrResults(ocrResults)
+                        }
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (ocrResults.isNotEmpty()) {
+                    settingsStore.saveOcrResults(ocrResults)
+                }
             }
 
             if (isStopped) throw CancellationException("Export cancelled.")
 
-            // 2. Streaming Lossless PDF Generation Phase
-            val pdfBasePct = if (ocrEnabled) 30f else 0f
-            val pdfSpanPct = if (ocrEnabled) 58f else 88f
+            val searchableOcrByPage = if (searchableOcrEnabled && ocrResults.isNotEmpty()) {
+                ocrResults.mapIndexedNotNull { idx, pageRes ->
+                    if (pageRes.textElements.isNotEmpty()) idx to pageRes.textElements else null
+                }.toMap()
+            } else {
+                emptyMap()
+            }
+
+            // 2. Streaming PDF Generation Phase
+            val pdfBasePct = if (shouldRunOcr) 30f else 0f
+            val pdfSpanPct = if (shouldRunOcr) 58f else 88f
 
             val generator = StreamingPdfGenerator(AndroidImageInputProvider(applicationContext))
             val result = generator.generatePdf(
                 images = images,
                 config = payload.config,
                 outputFile = stagingPdf,
+                searchableOcrByPage = searchableOcrByPage,
                 isCancelled = { isStopped },
                 onProgress = { page, total, phase ->
                     val pct = (pdfBasePct + (page.toFloat() / total) * pdfSpanPct).toInt().coerceIn(1, 88)
@@ -176,7 +201,7 @@ class PdfExportWorker(
                     fileSizeBytes = result.fileSizeBytes,
                     imageModeName = payload.config.imageHandlingMode.title,
                     pageSizeName = payload.config.pageSizePreset.label,
-                    ocrEnabled = ocrEnabled,
+                    ocrEnabled = shouldRunOcr,
                     ocrExtractedCharCount = ocrResults.sumOf { it.extractedText.length }
                 )
             )

@@ -211,8 +211,8 @@ object PageLayoutCalculator {
 
         // 4. Compute exact PDF transformation matrix for EXIF orientation + manual rotation
         val imageMatrix = computeImageTransformMatrix(
-            exifOrientation = image.exifOrientation,
-            manualRotationDegrees = image.manualRotationDegrees,
+            exifOrientation = image.effectiveExifOrientation,
+            manualRotationDegrees = image.effectiveManualRotationDegrees,
             drawRect = imageRect
         )
 

@@ -16,6 +16,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.exifinterface.media.ExifInterface
 import androidx.test.core.app.ApplicationProvider
+import com.example.engine.AndroidImageInputProvider
+import com.example.engine.ImageCropProcessor
 import com.example.engine.ImageInputProvider
 import com.example.engine.InsufficientStorageException
 import com.example.engine.OnDeviceOcrEngine
@@ -26,10 +28,12 @@ import com.example.model.ExportProgressState
 import com.example.model.ExportStatus
 import com.example.model.ImageHandlingMode
 import com.example.model.ImportedImage
+import com.example.model.NormalizedCropRect
 import com.example.model.OcrLanguage
 import com.example.model.OcrModelStatus
 import com.example.model.OcrPageResult
 import com.example.model.OcrSettings
+import com.example.model.OcrTextElement
 import com.example.model.PageBackground
 import com.example.model.PageNumberConfig
 import com.example.model.PageNumberPosition
@@ -56,11 +60,13 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.util.zip.Inflater
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -434,7 +440,7 @@ class ManhwaPdfMakerTest {
     }
 
     @Test
-    fun `test clicking imported image opens full screen viewer dialog`() {
+    fun `test clicking imported image opens Crop Editor and quick viewer opens full screen viewer`() {
         val file = createSyntheticBitmapFile("790264.jpg", 552, 4096, Bitmap.CompressFormat.JPEG, 90)
         val sampleImg = ImportedImage(
             id = "tall_manhwa_1",
@@ -447,6 +453,7 @@ class ManhwaPdfMakerTest {
             fileSizeBytes = file.length()
         )
         var rotatedId: String? = null
+        var appliedCropId: String? = null
 
         composeRule.setContent {
             ManhwaPdfMakerTheme {
@@ -459,17 +466,36 @@ class ManhwaPdfMakerTest {
                     onRemoveImage = {},
                     onClearAll = {},
                     onNavigateArrange = {},
-                    onNavigatePreview = {}
+                    onNavigatePreview = {},
+                    onApplyCrop = { id, _, _, onDone ->
+                        appliedCropId = id
+                        onDone()
+                    }
                 )
             }
         }
 
         composeRule.waitForIdle()
+        // 1. Tapping any uploaded image opens the Crop Editor directly
         composeRule.onNodeWithTag("imported_thumb_0").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("image_crop_editor_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("crop_live_preview").assertIsDisplayed()
+        composeRule.onNodeWithTag("crop_rotate_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("crop_reset_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("crop_apply_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals("tall_manhwa_1", appliedCropId)
+        composeRule.onNodeWithTag("image_crop_editor_dialog").assertDoesNotExist()
+
+        // 2. Quick full-screen viewer button still opens the FullScreenImageViewerDialog
+        composeRule.onNodeWithTag("view_image_0").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("full_image_viewer_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("viewer_image_name").assertIsDisplayed()
+        composeRule.onNodeWithTag("viewer_crop_button").assertIsDisplayed()
         composeRule.onNodeWithTag("viewer_mode_toggle").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("viewer_rotate_button").assertIsDisplayed().performClick()
         assertEquals("tall_manhwa_1", rotatedId)
@@ -605,5 +631,224 @@ class ManhwaPdfMakerTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("actual_pdf_size_pill").assertIsDisplayed()
         composeRule.onNodeWithTag("export_size_comparison_text").assertIsDisplayed()
+    }
+
+    private fun extractDecompressedPdfStreams(pdfBytes: ByteArray): List<String> {
+        val latin1 = String(pdfBytes, StandardCharsets.ISO_8859_1)
+        val results = mutableListOf<String>()
+        var searchFrom = 0
+        while (true) {
+            val streamIdx = latin1.indexOf("stream\n", searchFrom)
+            if (streamIdx < 0) break
+            val dataStart = streamIdx + "stream\n".length
+            val endStreamIdx = latin1.indexOf("\nendstream", dataStart)
+            if (endStreamIdx < 0) break
+            val rawStream = pdfBytes.copyOfRange(dataStart, endStreamIdx)
+            runCatching {
+                val inflater = Inflater()
+                try {
+                    inflater.setInput(rawStream)
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(4096)
+                    while (!inflater.finished()) {
+                        val n = inflater.inflate(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                    results.add(out.toString(StandardCharsets.ISO_8859_1.name()))
+                } finally {
+                    inflater.end()
+                }
+            }
+            searchFrom = endStreamIdx + "\nendstream".length
+        }
+        return results
+    }
+
+    @Test
+    fun `test offline crop preserves original image crops independently and resets cleanly`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file1 = createSyntheticBitmapFile("crop_page_1.png", 400, 600, Bitmap.CompressFormat.PNG, 100)
+        val file2 = createSyntheticBitmapFile("crop_page_2.png", 300, 500, Bitmap.CompressFormat.PNG, 100)
+        val original1Bytes = file1.readBytes()
+
+        val img1 = ImportedImage(
+            id = "crop_1",
+            uriString = file1.toURI().toString(),
+            cachedPath = file1.absolutePath,
+            displayName = "crop_page_1.png",
+            mimeType = "image/png",
+            widthPx = 400,
+            heightPx = 600,
+            fileSizeBytes = file1.length(),
+            orderIndex = 0
+        )
+        val img2 = ImportedImage(
+            id = "crop_2",
+            uriString = file2.toURI().toString(),
+            cachedPath = file2.absolutePath,
+            displayName = "crop_page_2.png",
+            mimeType = "image/png",
+            widthPx = 300,
+            heightPx = 500,
+            fileSizeBytes = file2.length(),
+            orderIndex = 1
+        )
+
+        // Apply free crop (60% width x 60% height -> 240x360) ONLY to image 1
+        val cropRect = NormalizedCropRect(0.1f, 0.2f, 0.7f, 0.8f)
+        val cropResult = ImageCropProcessor.applyCropToOriginal(
+            context = context,
+            image = img1,
+            cropRect = cropRect,
+            manualRotationDegrees = 0
+        )
+        val croppedImg1 = img1.copy(
+            manualRotationDegrees = 0,
+            cropRect = cropResult.cropRect,
+            croppedCachePath = cropResult.croppedFile?.absolutePath,
+            croppedWidthPx = cropResult.widthPx,
+            croppedHeightPx = cropResult.heightPx,
+            croppedFileSizeBytes = cropResult.fileSizeBytes,
+            cropRevision = img1.cropRevision + 1
+        )
+
+        assertTrue("Image 1 should be marked as cropped", croppedImg1.hasCrop)
+        assertEquals(240 to 360, croppedImg1.effectiveDimensions)
+        assertEquals(400 to 600, croppedImg1.uncroppedOrientedDimensions)
+        assertNotNull(croppedImg1.croppedCachePath)
+        val croppedFile = File(croppedImg1.croppedCachePath!!)
+        assertTrue("Cropped cache file must exist", croppedFile.exists())
+        assertTrue("Original image file must remain untouched byte-for-byte", file1.readBytes().contentEquals(original1Bytes))
+
+        // Generate 2-page PDF and verify ONLY page 1 is cropped while page 2 and order stay untouched
+        val croppedPdf = File(tempFolder.root, "cropped_two_pages.pdf")
+        val generator = StreamingPdfGenerator(AndroidImageInputProvider(context))
+        val res = generator.generatePdf(listOf(croppedImg1, img2), PdfExportConfig(), croppedPdf)
+        assertEquals(2, res.pageCount)
+        val report = PdfValidator.validatePdfFile(croppedPdf, expectedPages = 2)
+        assertTrue(report.message, report.isValid)
+
+        val pdfText = String(croppedPdf.readBytes(), StandardCharsets.ISO_8859_1)
+        assertTrue("Page 1 must embed cropped dimensions 240x360", pdfText.contains("/Width 240 /Height 360"))
+        assertTrue("Page 2 must remain uncropped 300x500", pdfText.contains("/Width 300 /Height 500"))
+
+        // Reset crop back to full image -> restores original 400x600 and cleans cropped cache file
+        val resetResult = ImageCropProcessor.applyCropToOriginal(
+            context = context,
+            image = croppedImg1,
+            cropRect = NormalizedCropRect(),
+            manualRotationDegrees = 0
+        )
+        val resetImg1 = croppedImg1.copy(
+            manualRotationDegrees = 0,
+            cropRect = resetResult.cropRect,
+            croppedCachePath = resetResult.croppedFile?.absolutePath,
+            croppedWidthPx = resetResult.widthPx,
+            croppedHeightPx = resetResult.heightPx,
+            croppedFileSizeBytes = resetResult.fileSizeBytes,
+            cropRevision = croppedImg1.cropRevision + 1
+        )
+        assertFalse("Reset image must not report hasCrop", resetImg1.hasCrop)
+        assertEquals(400 to 600, resetImg1.effectiveDimensions)
+        assertFalse("Superseded cropped cache file should be deleted on reset", croppedFile.exists())
+    }
+
+    @Test
+    fun `test OCR Searchable PDF OFF omits invisible text layer and ON embeds selectable text across multipage PDF`() = runTest {
+        val (images, files) = buildImportedList(2, mixedFormats = false, width = 400, height = 600)
+        val generator = StreamingPdfGenerator(FileBackedInputProvider(files))
+
+        val ocrElementsByPage = mapOf(
+            0 to listOf(
+                OcrTextElement(
+                    text = "Hello Manhwa World",
+                    leftNorm = 0.1f,
+                    topNorm = 0.2f,
+                    widthNorm = 0.6f,
+                    heightNorm = 0.08f
+                )
+            ),
+            // Page 1 intentionally has empty OCR list to simulate per-page OCR failure fallback
+            1 to emptyList()
+        )
+
+        // Default config has enableOcrSearchablePdf = false
+        val defaultConfig = PdfExportConfig()
+        assertFalse("enableOcrSearchablePdf must default to OFF", defaultConfig.enableOcrSearchablePdf)
+
+        // 1. Export with OCR Searchable PDF OFF -> normal image-only PDF with zero 3 Tr text layer
+        val offOut = File(tempFolder.root, "searchable_off.pdf")
+        generator.generatePdf(
+            images = images,
+            config = defaultConfig,
+            outputFile = offOut,
+            searchableOcrByPage = ocrElementsByPage
+        )
+        val offReport = PdfValidator.validatePdfFile(offOut, expectedPages = 2)
+        assertTrue(offReport.message, offReport.isValid)
+        val offStreams = extractDecompressedPdfStreams(offOut.readBytes()).joinToString("\n")
+        assertFalse("OCR OFF must NOT emit invisible 3 Tr text layer", offStreams.contains("3 Tr"))
+        assertFalse("OCR OFF must NOT embed OCR text", offStreams.contains("Hello Manhwa World"))
+
+        // 2. Export with OCR Searchable PDF ON -> invisible selectable text layer on page 0 + valid image on page 1
+        val onOut = File(tempFolder.root, "searchable_on.pdf")
+        generator.generatePdf(
+            images = images,
+            config = PdfExportConfig(enableOcrSearchablePdf = true),
+            outputFile = onOut,
+            searchableOcrByPage = ocrElementsByPage
+        )
+        val onReport = PdfValidator.validatePdfFile(onOut, expectedPages = 2)
+        assertTrue(onReport.message, onReport.isValid)
+
+        val onPdfText = String(onOut.readBytes(), StandardCharsets.ISO_8859_1)
+        assertTrue("Searchable PDF must still include original image XObjects", onPdfText.contains("/Subtype /Image"))
+        assertTrue("Searchable PDF page resources must declare /F3 font", onPdfText.contains("/F3 3 0 R"))
+
+        val onStreams = extractDecompressedPdfStreams(onOut.readBytes()).joinToString("\n")
+        assertTrue("OCR ON must emit invisible text render mode 3 Tr", onStreams.contains("3 Tr"))
+        assertTrue("OCR ON must position text with Tm matrix", onStreams.contains(" Tm\n"))
+        assertTrue("OCR ON must embed recognized text payload", onStreams.contains("(Hello Manhwa World) Tj"))
+    }
+
+    @Test
+    fun `test ExportProgressScreen Enable OCR Searchable PDF switch defaults OFF and toggles cleanly`() {
+        val (images, _) = buildImportedList(2, mixedFormats = true)
+        var latestConfig = PdfExportConfig()
+        assertFalse("Default enableOcrSearchablePdf must be false", latestConfig.enableOcrSearchablePdf)
+
+        composeRule.setContent {
+            var config by remember { mutableStateOf(latestConfig) }
+            ManhwaPdfMakerTheme {
+                ExportProgressScreen(
+                    images = images,
+                    pdfConfig = config,
+                    ocrSettings = OcrSettings(enabled = false),
+                    exportState = ExportProgressState(),
+                    onFilenameChange = {},
+                    onQualityModeChange = {},
+                    onToggleOcrSearchablePdf = { enabled ->
+                        config = config.copy(enableOcrSearchablePdf = enabled)
+                        latestConfig = config
+                    },
+                    onStartExportUri = {},
+                    onCancelExport = {},
+                    onResetExportState = {},
+                    onNavigateComplete = {},
+                    onNavigateBack = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("export_progress_list").performScrollToIndex(2)
+        composeRule.onNodeWithTag("enable_ocr_searchable_pdf_switch").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertTrue("Toggling Enable OCR Searchable PDF switch must turn it ON", latestConfig.enableOcrSearchablePdf)
+
+        composeRule.onNodeWithTag("enable_ocr_searchable_pdf_switch").performClick()
+        composeRule.waitForIdle()
+        assertFalse("Toggling Enable OCR Searchable PDF switch again must turn it OFF", latestConfig.enableOcrSearchablePdf)
     }
 }

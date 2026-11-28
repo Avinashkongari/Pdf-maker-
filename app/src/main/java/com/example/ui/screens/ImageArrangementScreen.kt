@@ -56,8 +56,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.model.ImportedImage
+import com.example.model.NormalizedCropRect
 import com.example.model.PageNumberConfig
 import com.example.ui.components.FullScreenImageViewerDialog
+import com.example.ui.components.ImageCropEditorDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.components.ThumbnailImage
 import com.example.ui.components.formatFileSize
@@ -66,6 +68,7 @@ import com.example.ui.theme.CharcoalOutline
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.CharcoalSurfaceHigh
 import com.example.ui.theme.ErrorCoral
+import com.example.ui.theme.TealTertiary
 import com.example.ui.theme.VioletPrimary
 import kotlinx.coroutines.launch
 
@@ -80,13 +83,15 @@ fun ImageArrangementScreen(
     onReverseOrder: () -> Unit,
     onNavigateImport: () -> Unit,
     onNavigatePreview: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onApplyCrop: (imageId: String, cropRect: NormalizedCropRect, manualRotationDegrees: Int, onDone: () -> Unit) -> Unit = { _, _, _, done -> done() }
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var draggedItemId by remember { mutableStateOf<String?>(null) }
     var dragDeltaY by remember { mutableFloatStateOf(0f) }
     var viewerInitialIndex by remember { mutableStateOf<Int?>(null) }
+    var croppingImageId by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier
@@ -117,7 +122,7 @@ fun ImageArrangementScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Long-press & drag to reorder • Tap thumbnail to view",
+                            text = "Long-press & drag to reorder • Tap thumbnail to crop",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -271,7 +276,7 @@ fun ImageArrangementScreen(
                                     .size(width = 52.dp, height = 72.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(CharcoalDeep)
-                                    .clickable { viewerInitialIndex = index }
+                                    .clickable { croppingImageId = img.id }
                                     .testTag("arrange_thumb_$index")
                             ) {
                                 ThumbnailImage(
@@ -296,6 +301,13 @@ fun ImageArrangementScreen(
                                         contentColor = VioletPrimary
                                     )
                                     StatusPill(text = img.formatLabel)
+                                    if (img.hasCrop) {
+                                        StatusPill(
+                                            text = "CROPPED",
+                                            containerColor = TealTertiary.copy(alpha = 0.16f),
+                                            contentColor = TealTertiary
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = img.displayName,
@@ -304,7 +316,7 @@ fun ImageArrangementScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${dims.first}×${dims.second}px • ${formatFileSize(img.fileSizeBytes)}",
+                                    text = "${dims.first}×${dims.second}px • ${formatFileSize(img.effectiveFileSizeBytes)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -394,7 +406,24 @@ fun ImageArrangementScreen(
             pageNumberConfig = pageNumberConfig,
             onRotateImage = onRotateImage,
             onRemoveImage = onRemoveImage,
+            onCropImage = { img ->
+                viewerInitialIndex = null
+                croppingImageId = img.id
+            },
             onDismiss = { viewerInitialIndex = null }
+        )
+    }
+
+    val cropTarget = croppingImageId?.let { targetId -> images.firstOrNull { it.id == targetId } }
+    if (cropTarget != null) {
+        ImageCropEditorDialog(
+            image = cropTarget,
+            onApply = { rect, rotation ->
+                onApplyCrop(cropTarget.id, rect, rotation) {
+                    croppingImageId = null
+                }
+            },
+            onDismiss = { croppingImageId = null }
         )
     }
 }

@@ -15,10 +15,12 @@ import com.example.data.ExportHistoryEntity
 import com.example.data.ExportHistoryRepository
 import com.example.data.ImageImportHelper
 import com.example.data.SettingsDataStore
+import com.example.engine.ImageCropProcessor
 import com.example.engine.OnDeviceOcrEngine
 import com.example.model.ExportProgressState
 import com.example.model.ExportStatus
 import com.example.model.ImportedImage
+import com.example.model.NormalizedCropRect
 import com.example.model.OcrLanguageStatus
 import com.example.model.OcrPageResult
 import com.example.model.OcrSettings
@@ -127,9 +129,10 @@ class ManhwaViewModel(application: Application) : AndroidViewModel(application) 
             _images.value = savedDraft
             _ocrResults.value = savedOcrResults
 
-            // Clean up orphaned staging files safely while preserving active draft cached pages
+            // Clean up orphaned staging files safely while preserving active draft cached & cropped pages
             val activePaths = savedDraft.mapNotNull { it.cachedPath }.toSet()
-            importHelper.cleanupStaleStagingAndOrphanedCache(activePaths)
+            val activeCroppedPaths = savedDraft.mapNotNull { it.croppedCachePath }.toSet()
+            importHelper.cleanupStaleStagingAndOrphanedCache(activePaths, activeCroppedPaths)
 
             // Reattach to running WorkManager job if app rotated/reopened, or handle interrupted crash
             val activeInfos = withContext(Dispatchers.IO) {
@@ -214,13 +217,79 @@ class ManhwaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun rotateImage(id: String) {
+        val target = _images.value.firstOrNull { it.id == id } ?: return
+        val nextRotation = (target.manualRotationDegrees + 90) % 360
+        if (target.hasCrop && target.cropRect != null) {
+            applyImageCrop(
+                imageId = id,
+                cropRect = target.cropRect.rotated90Cw(),
+                manualRotationDegrees = nextRotation
+            )
+            return
+        }
         val updated = _images.value.map { img ->
             if (img.id == id) {
-                img.copy(manualRotationDegrees = (img.manualRotationDegrees + 90) % 360)
+                img.copy(
+                    manualRotationDegrees = nextRotation,
+                    cropRevision = System.currentTimeMillis()
+                )
             } else img
         }
         _images.value = updated
         viewModelScope.launch { settingsStore.saveDraftImages(updated) }
+    }
+
+    fun applyImageCrop(
+        imageId: String,
+        cropRect: NormalizedCropRect,
+        manualRotationDegrees: Int,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val target = _images.value.firstOrNull { it.id == imageId }
+            if (target == null) {
+                onComplete()
+                return@launch
+            }
+            val result = runCatching {
+                ImageCropProcessor.applyCropToOriginal(
+                    context = context,
+                    image = target,
+                    cropRect = cropRect,
+                    manualRotationDegrees = manualRotationDegrees
+                )
+            }.getOrNull()
+
+            if (result != null) {
+                val revision = System.currentTimeMillis()
+                val updated = _images.value.map { img ->
+                    if (img.id == imageId) {
+                        img.copy(
+                            manualRotationDegrees = ((manualRotationDegrees % 360) + 360) % 360,
+                            cropRect = result.cropRect,
+                            croppedCachePath = result.croppedFile?.absolutePath,
+                            croppedWidthPx = result.widthPx,
+                            croppedHeightPx = result.heightPx,
+                            croppedFileSizeBytes = result.fileSizeBytes,
+                            cropRevision = revision
+                        )
+                    } else {
+                        img
+                    }
+                }
+                _images.value = updated
+                settingsStore.saveDraftImages(updated)
+            }
+            onComplete()
+        }
+    }
+
+    fun resetImageCrop(imageId: String) {
+        applyImageCrop(
+            imageId = imageId,
+            cropRect = NormalizedCropRect(),
+            manualRotationDegrees = 0
+        )
     }
 
     fun updatePdfConfig(transform: (PdfExportConfig) -> PdfExportConfig) {
@@ -295,7 +364,11 @@ class ManhwaViewModel(application: Application) : AndroidViewModel(application) 
             status = ExportStatus.RUNNING,
             currentPage = 0,
             totalPages = currentImages.size,
-            phaseLabel = if (ocr.enabled) "Preparing Offline OCR & Lossless PDF..." else "Preparing Lossless Streaming PDF...",
+            phaseLabel = when {
+                config.enableOcrSearchablePdf -> "Preparing Offline OCR Searchable PDF..."
+                ocr.enabled -> "Preparing Offline OCR & Lossless PDF..."
+                else -> "Preparing Lossless Streaming PDF..."
+            },
             progressFraction = 0.02f,
             outputUriString = targetUri.toString(),
             outputFileName = config.outputFileName

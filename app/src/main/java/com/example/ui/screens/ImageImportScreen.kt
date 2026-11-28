@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -58,8 +59,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ImportedImage
+import com.example.model.NormalizedCropRect
 import com.example.model.PageNumberConfig
 import com.example.ui.components.FullScreenImageViewerDialog
+import com.example.ui.components.ImageCropEditorDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.components.ThumbnailImage
 import com.example.ui.components.formatFileSize
@@ -68,6 +71,7 @@ import com.example.ui.theme.CharcoalOutline
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.CharcoalSurfaceHigh
 import com.example.ui.theme.ErrorCoral
+import com.example.ui.theme.TealTertiary
 import com.example.ui.theme.VioletPrimary
 
 @Composable
@@ -81,9 +85,11 @@ fun ImageImportScreen(
     onClearAll: () -> Unit,
     onNavigateArrange: () -> Unit,
     onNavigatePreview: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onApplyCrop: (imageId: String, cropRect: NormalizedCropRect, manualRotationDegrees: Int, onDone: () -> Unit) -> Unit = { _, _, _, done -> done() }
 ) {
     var viewerInitialIndex by remember { mutableStateOf<Int?>(null) }
+    var croppingImageId by remember { mutableStateOf<String?>(null) }
     val maxPickerItems = remember {
         val sysLimit = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             runCatching { MediaStore.getPickImagesMaxLimit() }.getOrDefault(200)
@@ -137,7 +143,7 @@ fun ImageImportScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Supports JPG, JPEG, PNG, WEBP • Tap any image to view",
+                            text = "Supports JPG, JPEG, PNG, WEBP • Tap any image to crop",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -195,7 +201,7 @@ fun ImageImportScreen(
 
         if (images.isNotEmpty()) {
             // Breakdown Bar
-            val totalSize = images.sumOf { it.fileSizeBytes }
+            val totalSize = images.sumOf { it.effectiveFileSizeBytes }
             val pngCount = images.count { it.formatLabel == "PNG" }
             val jpgCount = images.count { it.formatLabel == "JPG" }
             val webpCount = images.count { it.formatLabel == "WEBP" }
@@ -234,10 +240,10 @@ fun ImageImportScreen(
                     Card(
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = CharcoalSurface),
-                        border = BorderStroke(1.dp, CharcoalOutline),
+                        border = BorderStroke(1.dp, if (img.hasCrop) TealTertiary.copy(alpha = 0.7f) else CharcoalOutline),
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { viewerInitialIndex = index }
+                            .clickable { croppingImageId = img.id }
                             .testTag("imported_thumb_${index}")
                     ) {
                         Column {
@@ -269,20 +275,63 @@ fun ImageImportScreen(
                                     )
                                 }
 
-                                // Format badge
-                                Surface(
-                                    color = CharcoalDeep.copy(alpha = 0.86f),
-                                    shape = RoundedCornerShape(6.dp),
+                                // Format & Cropped badge
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier
                                         .align(Alignment.BottomStart)
                                         .padding(6.dp)
                                 ) {
-                                    Text(
-                                        text = img.formatLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                    )
+                                    Surface(
+                                        color = CharcoalDeep.copy(alpha = 0.86f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = img.formatLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (img.hasCrop) {
+                                        Surface(
+                                            color = CharcoalDeep.copy(alpha = 0.9f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "CROP",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TealTertiary,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    .testTag("cropped_badge_$index")
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Full-screen viewer quick button (bottom-right, 48dp touch target)
+                                IconButton(
+                                    onClick = { viewerInitialIndex = index },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(48.dp)
+                                        .testTag("view_image_$index")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(CharcoalDeep.copy(alpha = 0.85f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Fullscreen,
+                                            contentDescription = "View full screen ${img.displayName}",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                 }
 
                                 // Delete button (48dp touch target)
@@ -403,7 +452,24 @@ fun ImageImportScreen(
             pageNumberConfig = pageNumberConfig,
             onRotateImage = onRotateImage,
             onRemoveImage = onRemoveImage,
+            onCropImage = { img ->
+                viewerInitialIndex = null
+                croppingImageId = img.id
+            },
             onDismiss = { viewerInitialIndex = null }
+        )
+    }
+
+    val cropTarget = croppingImageId?.let { targetId -> images.firstOrNull { it.id == targetId } }
+    if (cropTarget != null) {
+        ImageCropEditorDialog(
+            image = cropTarget,
+            onApply = { rect, rotation ->
+                onApplyCrop(cropTarget.id, rect, rotation) {
+                    croppingImageId = null
+                }
+            },
+            onDismiss = { croppingImageId = null }
         )
     }
 }

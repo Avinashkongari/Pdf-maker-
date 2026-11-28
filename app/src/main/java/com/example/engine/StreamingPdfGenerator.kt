@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.StatFs
 import com.example.model.ImageHandlingMode
 import com.example.model.ImportedImage
+import com.example.model.OcrTextElement
 import com.example.model.PageBackground
 import com.example.model.PageNumberFontStyle
 import com.example.model.PdfExportConfig
@@ -33,9 +34,21 @@ interface ImageInputProvider {
 
 class AndroidImageInputProvider(private val context: Context) : ImageInputProvider {
     override fun openInputStream(image: ImportedImage): InputStream? {
+        if (image.hasCrop) {
+            val cropped = image.croppedCachePath?.let { File(it) }
+            if (cropped != null && cropped.exists() && cropped.canRead()) {
+                return FileInputStream(cropped)
+            }
+        }
         val cached = image.cachedPath?.let { File(it) }
         if (cached != null && cached.exists() && cached.canRead()) {
             return FileInputStream(cached)
+        }
+        if (image.uriString.startsWith("file:")) {
+            val file = runCatching { File(Uri.parse(image.uriString).path ?: "") }.getOrNull()
+            if (file != null && file.exists() && file.canRead()) {
+                return FileInputStream(file)
+            }
         }
         return context.contentResolver.openInputStream(Uri.parse(image.uriString))
     }
@@ -82,6 +95,7 @@ class StreamingPdfGenerator(
         images: List<ImportedImage>,
         config: PdfExportConfig,
         outputFile: File,
+        searchableOcrByPage: Map<Int, List<OcrTextElement>> = emptyMap(),
         isCancelled: () -> Boolean = { false },
         onProgress: suspend (currentPage: Int, totalPages: Int, phase: String) -> Unit = { _, _, _ -> }
     ): PdfGenerationResult {
@@ -151,7 +165,12 @@ class StreamingPdfGenerator(
                     PageNumberFontStyle.ITALIC -> 5
                     PageNumberFontStyle.BOLD_ITALIC -> 6
                 }
-                val contentBytes = buildPageContentStream(layout, config, fontResId)
+                val pageOcrElements = if (config.enableOcrSearchablePdf) {
+                    searchableOcrByPage[index].orEmpty()
+                } else {
+                    emptyList()
+                }
+                val contentBytes = buildPageContentStream(layout, config, fontResId, pageOcrElements)
                 writeStreamObject(
                     out = countingOut,
                     offsets = offsets,
@@ -176,7 +195,8 @@ class StreamingPdfGenerator(
                     layout = layout,
                     imageObjId = imageObjId,
                     contentObjId = contentObjId,
-                    fontResId = fontResId
+                    fontResId = fontResId,
+                    includeSearchableFont = pageOcrElements.isNotEmpty()
                 )
             }
 
@@ -245,10 +265,11 @@ class StreamingPdfGenerator(
         val rawBytes = inputProvider.openInputStream(image)?.use { it.readBytes() }
             ?: throw IllegalStateException("Unable to read image stream for ${image.displayName}")
 
-        // 1. Direct JPEG /DCTDecode passthrough when JPEG is standard YCbCr/Grayscale
-        val isJpeg = image.mimeType.contains("jpeg", ignoreCase = true) ||
-            image.mimeType.contains("jpg", ignoreCase = true) ||
-            (rawBytes.size >= 2 && (rawBytes[0].toInt() and 0xFF) == 0xFF && (rawBytes[1].toInt() and 0xFF) == 0xD8)
+        // 1. Direct JPEG /DCTDecode passthrough when the actual stream bytes are a standard JPEG
+        // (checks JPEG SOI magic bytes 0xFF 0xD8 so lossless cropped PNG copies never misclassify as JPEG)
+        val isJpeg = rawBytes.size >= 2 &&
+            (rawBytes[0].toInt() and 0xFF) == 0xFF &&
+            (rawBytes[1].toInt() and 0xFF) == 0xD8
 
         if (isJpeg) {
             val jpegInfo = JpegHeaderParser.inspect(rawBytes)
@@ -464,9 +485,10 @@ class StreamingPdfGenerator(
     private fun buildPageContentStream(
         layout: PageLayoutResult,
         config: PdfExportConfig,
-        fontResId: Int
+        fontResId: Int,
+        ocrElements: List<OcrTextElement> = emptyList()
     ): ByteArray {
-        val sb = StringBuilder(256)
+        val sb = StringBuilder(256 + ocrElements.size * 64)
         // 1. Page Background Fill
         val bgRgb = colorLongToPdfRgb(layout.backgroundColor.colorArgb)
         sb.append(String.format(Locale.US, "%.3f %.3f %.3f rg\n", bgRgb.first, bgRgb.second, bgRgb.third))
@@ -478,7 +500,37 @@ class StreamingPdfGenerator(
         sb.append("/Im1 Do\n")
         sb.append("Q\n")
 
-        // 3. Draw Page Numbering badge & text if enabled
+        // 3. Optional Invisible Selectable OCR Text Layer (ONLY when Enable OCR Searchable PDF == ON)
+        if (config.enableOcrSearchablePdf && ocrElements.isNotEmpty()) {
+            val imgRect = layout.imageDrawRect
+            sb.append("q\n")
+            sb.append("BT\n")
+            // PDF Text Rendering Mode 3 = neither fill nor stroke (invisible, searchable & selectable!)
+            sb.append("3 Tr\n")
+            for (elem in ocrElements) {
+                val sanitized = sanitizeForWinAnsi(elem.text)
+                if (sanitized.isEmpty()) continue
+                val boxLeft = imgRect.left + elem.leftNorm.coerceIn(0f, 1f) * imgRect.width
+                val boxWidth = (elem.widthNorm.coerceIn(0.005f, 1f) * imgRect.width).coerceAtLeast(4f)
+                val boxHeight = (elem.heightNorm.coerceIn(0.005f, 1f) * imgRect.height).coerceAtLeast(4f)
+                val normBottom = (elem.topNorm + elem.heightNorm).coerceIn(0f, 1f)
+                val boxBottom = imgRect.bottom + (1f - normBottom) * imgRect.height
+                val baselineY = boxBottom + boxHeight * 0.15f
+                val fontSizePt = (boxHeight * 0.85f).coerceIn(4f, 144f)
+                val naturalWidth = (sanitized.length * fontSizePt * 0.52f).coerceAtLeast(1f)
+                val horizScalePct = ((boxWidth / naturalWidth) * 100f).coerceIn(25f, 400f)
+                val escaped = escapePdfText(sanitized)
+
+                sb.append(String.format(Locale.US, "/F3 %.2f Tf\n", fontSizePt))
+                sb.append(String.format(Locale.US, "%.2f Tz\n", horizScalePct))
+                sb.append(String.format(Locale.US, "1 0 0 1 %.3f %.3f Tm\n", boxLeft, baselineY))
+                sb.append("($escaped) Tj\n")
+            }
+            sb.append("ET\n")
+            sb.append("Q\n")
+        }
+
+        // 4. Draw Page Numbering badge & text if enabled
         val numLayout = layout.pageNumberLayout
         if (numLayout != null) {
             val badgeAlpha = ((config.pageNumberConfig.backgroundColorHex ushr 24) and 0xFF)
@@ -490,7 +542,7 @@ class StreamingPdfGenerator(
             }
 
             val textRgb = colorLongToPdfRgb(config.pageNumberConfig.textColorHex)
-            val escaped = escapePdfText(numLayout.text)
+            val escaped = escapePdfText(sanitizeForWinAnsi(numLayout.text))
             sb.append("BT\n")
             sb.append("/F$fontResId ${String.format(Locale.US, "%.2f", numLayout.fontSizePt)} Tf\n")
             sb.append(String.format(Locale.US, "%.3f %.3f %.3f rg\n", textRgb.first, textRgb.second, textRgb.third))
@@ -499,7 +551,7 @@ class StreamingPdfGenerator(
             sb.append("ET\n")
         }
 
-        return sb.toString().toByteArray(StandardCharsets.US_ASCII)
+        return sb.toString().toByteArray(StandardCharsets.ISO_8859_1)
     }
 
     private fun writeStreamObject(
@@ -541,14 +593,20 @@ class StreamingPdfGenerator(
         layout: PageLayoutResult,
         imageObjId: Int,
         contentObjId: Int,
-        fontResId: Int
+        fontResId: Int,
+        includeSearchableFont: Boolean = false
     ) {
         offsets[pageObjId] = out.bytesWritten
         val w = String.format(Locale.US, "%.2f", layout.pageWidthPt)
         val h = String.format(Locale.US, "%.2f", layout.pageHeightPt)
+        val fontDict = if (includeSearchableFont && fontResId != 3) {
+            "/F3 3 0 R /F$fontResId $fontResId 0 R"
+        } else {
+            "/F$fontResId $fontResId 0 R"
+        }
         val obj = """
             $pageObjId 0 obj
-            << /Type /Page /Parent $pagesParentId 0 R /MediaBox [0 0 $w $h] /Resources << /XObject << /Im1 $imageObjId 0 R >> /Font << /F$fontResId $fontResId 0 R >> >> /Contents $contentObjId 0 R >>
+            << /Type /Page /Parent $pagesParentId 0 R /MediaBox [0 0 $w $h] /Resources << /XObject << /Im1 $imageObjId 0 R >> /Font << $fontDict >> >> /Contents $contentObjId 0 R >>
             endobj
             
         """.trimIndent()
@@ -560,6 +618,26 @@ class StreamingPdfGenerator(
         val g = ((argb shr 8) and 0xFF) / 255f
         val b = (argb and 0xFF) / 255f
         return Triple(r, g, b)
+    }
+
+    private fun sanitizeForWinAnsi(text: String): String {
+        val sb = StringBuilder(text.length)
+        for (ch in text) {
+            when (ch) {
+                '\u2018', '\u2019' -> sb.append('\'')
+                '\u201C', '\u201D' -> sb.append('"')
+                '\u2013', '\u2014' -> sb.append('-')
+                '\u2026' -> sb.append("...")
+                '\u00A0' -> sb.append(' ')
+                else -> {
+                    val code = ch.code
+                    if (code in 0x20..0x7E || code in 0xA0..0xFF) {
+                        sb.append(ch)
+                    }
+                }
+            }
+        }
+        return sb.toString().trim()
     }
 
     private fun escapePdfText(text: String): String {

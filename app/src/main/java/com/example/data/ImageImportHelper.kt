@@ -139,14 +139,28 @@ class ImageImportHelper(private val context: Context) {
         image.cachedPath?.let { path ->
             runCatching { File(path).delete() }
         }
+        image.croppedCachePath?.let { path ->
+            runCatching { File(path).delete() }
+        }
     }
 
-    fun cleanupStaleStagingAndOrphanedCache(activeCachedPaths: Set<String>) {
+    fun cleanupStaleStagingAndOrphanedCache(
+        activeCachedPaths: Set<String>,
+        activeCroppedPaths: Set<String> = emptySet()
+    ) {
         runCatching {
             stagingDir.listFiles()?.forEach { it.delete() }
             importedCacheDir.listFiles()?.forEach { file ->
                 if (file.absolutePath !in activeCachedPaths) {
                     file.delete()
+                }
+            }
+            val croppedDir = File(context.cacheDir, "cropped_pages")
+            if (croppedDir.exists()) {
+                croppedDir.listFiles()?.forEach { file ->
+                    if (file.absolutePath !in activeCroppedPaths) {
+                        file.delete()
+                    }
                 }
             }
         }

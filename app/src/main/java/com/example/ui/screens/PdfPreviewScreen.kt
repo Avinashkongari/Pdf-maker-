@@ -21,6 +21,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.RotateRight
@@ -56,9 +57,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ImportedImage
+import com.example.model.NormalizedCropRect
 import com.example.model.PageBackground
 import com.example.model.PageNumberPosition
 import com.example.model.PdfExportConfig
+import com.example.ui.components.ImageCropEditorDialog
 import com.example.ui.components.PageNumberBadgeOverlay
 import com.example.ui.components.StatusPill
 import com.example.ui.components.ThumbnailImage
@@ -77,7 +80,8 @@ fun PdfPreviewScreen(
     onDeleteImage: (String) -> Unit,
     onBackToEditing: () -> Unit,
     onProceedToExport: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onApplyCrop: (imageId: String, cropRect: NormalizedCropRect, manualRotationDegrees: Int, onDone: () -> Unit) -> Unit = { _, _, _, done -> done() }
 ) {
     if (images.isEmpty()) {
         Box(
@@ -101,6 +105,7 @@ fun PdfPreviewScreen(
     val scope = rememberCoroutineScope()
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var croppingImageId by remember { mutableStateOf<String?>(null) }
 
     // Reset zoom smoothly when swiping to a different page
     LaunchedEffect(pagerState.currentPage) {
@@ -158,6 +163,14 @@ fun PdfPreviewScreen(
                     modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in")
+                }
+                IconButton(
+                    onClick = { croppingImageId = currentImage.id },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("preview_crop_button")
+                ) {
+                    Icon(Icons.Default.Crop, contentDescription = "Crop page", tint = VioletPrimary)
                 }
                 IconButton(
                     onClick = { onRotateImage(currentImage.id) },
@@ -335,5 +348,18 @@ fun PdfPreviewScreen(
                 }
             }
         }
+    }
+
+    val cropTarget = croppingImageId?.let { targetId -> images.firstOrNull { it.id == targetId } }
+    if (cropTarget != null) {
+        ImageCropEditorDialog(
+            image = cropTarget,
+            onApply = { rect, rotation ->
+                onApplyCrop(cropTarget.id, rect, rotation) {
+                    croppingImageId = null
+                }
+            },
+            onDismiss = { croppingImageId = null }
+        )
     }
 }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -37,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -74,6 +76,7 @@ fun ExportProgressScreen(
     exportState: ExportProgressState,
     onFilenameChange: (String) -> Unit,
     onQualityModeChange: (ImageHandlingMode) -> Unit = {},
+    onToggleOcrSearchablePdf: (Boolean) -> Unit = {},
     onStartExportUri: (Uri) -> Unit,
     onCancelExport: () -> Unit,
     onResetExportState: () -> Unit,
@@ -96,7 +99,7 @@ fun ExportProgressScreen(
     }
 
     val isRunning = exportState.status == ExportStatus.RUNNING || exportState.status == ExportStatus.VALIDATING
-    val rawInputBytes = remember(images) { images.sumOf { it.fileSizeBytes } }
+    val rawInputBytes = remember(images) { images.sumOf { it.effectiveFileSizeBytes } }
     val estimatedPdfBytes = remember(images, pdfConfig.imageHandlingMode) {
         estimatePdfSizeBytes(images, pdfConfig.imageHandlingMode)
     }
@@ -158,7 +161,21 @@ fun ExportProgressScreen(
                                 VioletPrimary
                             }
                         )
-                        StatusPill(text = if (ocrSettings.enabled) "OCR ON" else "OCR OFF")
+                        StatusPill(
+                            text = if (pdfConfig.enableOcrSearchablePdf) {
+                                "Searchable OCR ON"
+                            } else if (ocrSettings.enabled) {
+                                "Text OCR ON"
+                            } else {
+                                "OCR OFF"
+                            },
+                            containerColor = CharcoalSurfaceHigh,
+                            contentColor = if (pdfConfig.enableOcrSearchablePdf) {
+                                TealTertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
                     }
 
                     Text(
@@ -255,6 +272,58 @@ fun ExportProgressScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = CharcoalSurface),
+                border = BorderStroke(
+                    1.dp,
+                    if (pdfConfig.enableOcrSearchablePdf) TealTertiary else CharcoalOutline
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SectionHeader(
+                            title = "Enable OCR Searchable PDF",
+                            subtitle = if (pdfConfig.enableOcrSearchablePdf) {
+                                "ON — Adds an invisible selectable text layer offline while keeping original images intact"
+                            } else {
+                                "OFF — Exports normal image-based PDF without an OCR text layer"
+                            },
+                            icon = Icons.Default.DocumentScanner,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = pdfConfig.enableOcrSearchablePdf,
+                            enabled = !isRunning,
+                            onCheckedChange = onToggleOcrSearchablePdf,
+                            modifier = Modifier.testTag("enable_ocr_searchable_pdf_switch")
+                        )
+                    }
+                    StatusPill(
+                        text = if (pdfConfig.enableOcrSearchablePdf) {
+                            "Offline ML Kit • Searchable & selectable text • Original image quality preserved"
+                        } else {
+                            "Default OFF • Fast normal PDF export"
+                        },
+                        containerColor = CharcoalSurfaceHigh,
+                        contentColor = if (pdfConfig.enableOcrSearchablePdf) {
+                            TealTertiary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
                 }
             }
         }

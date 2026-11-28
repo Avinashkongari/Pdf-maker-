@@ -11,6 +11,7 @@ import com.example.model.OcrLanguageStatus
 import com.example.model.OcrModelStatus
 import com.example.model.OcrPageResult
 import com.example.model.OcrSettings
+import com.example.model.OcrTextElement
 import com.example.model.PageNumberConfig
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
@@ -37,6 +38,7 @@ interface OcrEngine {
         images: List<ImportedImage>,
         ocrSettings: OcrSettings,
         pageNumberConfig: PageNumberConfig,
+        forceRun: Boolean = false,
         isCancelled: () -> Boolean = { false },
         onProgress: suspend (currentPage: Int, totalPages: Int) -> Unit = { _, _ -> }
     ): List<OcrPageResult>
@@ -62,13 +64,16 @@ class OnDeviceOcrEngine(
         images: List<ImportedImage>,
         ocrSettings: OcrSettings,
         pageNumberConfig: PageNumberConfig,
+        forceRun: Boolean,
         isCancelled: () -> Boolean,
         onProgress: suspend (currentPage: Int, totalPages: Int) -> Unit
     ): List<OcrPageResult> = withContext(Dispatchers.Default) {
-        if (!ocrSettings.enabled || images.isEmpty()) return@withContext emptyList()
+        if ((!ocrSettings.enabled && !forceRun) || images.isEmpty()) return@withContext emptyList()
 
         val languages = ocrSettings.selectedLanguages.ifEmpty { setOf(OcrLanguage.ENGLISH) }
-        val recognizers = languages.associateWith { createRecognizer(it) }
+        val recognizers = languages.mapNotNull { lang ->
+            runCatching { lang to createRecognizer(lang) }.getOrNull()
+        }.toMap()
 
         try {
             val results = ArrayList<OcrPageResult>(images.size)
@@ -80,9 +85,21 @@ class OnDeviceOcrEngine(
 
                 onProgress(index + 1, total)
 
-                val pageText = recognizeSingleImage(image, recognizers)
                 val pageNum = pageNumberConfig.startNumber + index
                 val pageLabel = pageNumberConfig.formatLabel(index)
+
+                // If OCR fails on an individual page, keep an empty result so the page image is still exported safely.
+                val (pageText, textElements) = try {
+                    if (recognizers.isEmpty()) {
+                        "" to emptyList()
+                    } else {
+                        recognizeSingleImage(image, recognizers)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    "" to emptyList()
+                }
 
                 results.add(
                     OcrPageResult(
@@ -91,7 +108,8 @@ class OnDeviceOcrEngine(
                         imageId = image.id,
                         displayName = image.displayName,
                         extractedText = pageText,
-                        languagesUsed = languages.map { it.displayName }
+                        languagesUsed = languages.map { it.displayName },
+                        textElements = textElements
                     )
                 )
             }
@@ -106,31 +124,55 @@ class OnDeviceOcrEngine(
     private suspend fun recognizeSingleImage(
         image: ImportedImage,
         recognizers: Map<OcrLanguage, TextRecognizer>
-    ): String {
-        val rawBitmap = decodeMemorySafeBitmapForOcr(image) ?: return ""
-        val orientedBitmap = applyOrientationForOcr(rawBitmap, image.exifOrientation, image.manualRotationDegrees)
+    ): Pair<String, List<OcrTextElement>> {
+        val rawBitmap = decodeMemorySafeBitmapForOcr(image) ?: return "" to emptyList()
+        val orientedBitmap = applyOrientationForOcr(
+            bitmap = rawBitmap,
+            exifOrientation = image.effectiveExifOrientation,
+            manualRotationDegrees = image.effectiveManualRotationDegrees
+        )
         if (orientedBitmap !== rawBitmap && !rawBitmap.isRecycled) {
             rawBitmap.recycle()
         }
 
         try {
-            val width = orientedBitmap.width
-            val height = orientedBitmap.height
+            val width = orientedBitmap.width.coerceAtLeast(1)
+            val height = orientedBitmap.height.coerceAtLeast(1)
             // Slice ultra-tall manhwa webtoon strips into overlapping 2200px tiles so ML Kit
             // retains sharp speech-bubble recognition without exceeding memory limits.
             val maxTileHeight = 2200
             val overlap = 120
             val accumulatedLines = LinkedHashSet<String>()
+            val accumulatedElements = ArrayList<OcrTextElement>()
+            val seenElementKeys = HashSet<String>()
 
             if (height <= maxTileHeight) {
-                runRecognizersOnBitmap(orientedBitmap, recognizers, accumulatedLines)
+                runRecognizersOnBitmap(
+                    bitmap = orientedBitmap,
+                    recognizers = recognizers,
+                    fullWidth = width,
+                    fullHeight = height,
+                    tileOffsetY = 0,
+                    outLines = accumulatedLines,
+                    outElements = accumulatedElements,
+                    seenElementKeys = seenElementKeys
+                )
             } else {
                 var y = 0
                 while (y < height) {
                     val sliceH = minOf(maxTileHeight, height - y)
                     val tile = Bitmap.createBitmap(orientedBitmap, 0, y, width, sliceH)
                     try {
-                        runRecognizersOnBitmap(tile, recognizers, accumulatedLines)
+                        runRecognizersOnBitmap(
+                            bitmap = tile,
+                            recognizers = recognizers,
+                            fullWidth = width,
+                            fullHeight = height,
+                            tileOffsetY = y,
+                            outLines = accumulatedLines,
+                            outElements = accumulatedElements,
+                            seenElementKeys = seenElementKeys
+                        )
                     } finally {
                         if (!tile.isRecycled) tile.recycle()
                     }
@@ -138,7 +180,7 @@ class OnDeviceOcrEngine(
                     y += (maxTileHeight - overlap)
                 }
             }
-            return accumulatedLines.joinToString("\n")
+            return accumulatedLines.joinToString("\n") to accumulatedElements
         } finally {
             if (!orientedBitmap.isRecycled) {
                 orientedBitmap.recycle()
@@ -149,16 +191,48 @@ class OnDeviceOcrEngine(
     private suspend fun runRecognizersOnBitmap(
         bitmap: Bitmap,
         recognizers: Map<OcrLanguage, TextRecognizer>,
-        outLines: MutableSet<String>
+        fullWidth: Int,
+        fullHeight: Int,
+        tileOffsetY: Int,
+        outLines: MutableSet<String>,
+        outElements: MutableList<OcrTextElement>,
+        seenElementKeys: MutableSet<String>
     ) {
         val inputImage = InputImage.fromBitmap(bitmap, 0)
+        val safeW = fullWidth.coerceAtLeast(1).toFloat()
+        val safeH = fullHeight.coerceAtLeast(1).toFloat()
         for ((_, recognizer) in recognizers) {
-            val visionText = recognizer.process(inputImage).awaitTask()
+            val visionText = try {
+                recognizer.process(inputImage).awaitTask()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                continue
+            }
             for (block in visionText.textBlocks) {
                 for (line in block.lines) {
                     val cleaned = line.text.trim()
                     if (cleaned.isNotEmpty()) {
                         outLines.add(cleaned)
+                        val box = line.boundingBox
+                        if (box != null && box.width() > 0 && box.height() > 0) {
+                            val leftNorm = (box.left.toFloat() / safeW).coerceIn(0f, 1f)
+                            val topNorm = ((box.top + tileOffsetY).toFloat() / safeH).coerceIn(0f, 1f)
+                            val widthNorm = (box.width().toFloat() / safeW).coerceIn(0.005f, 1f - leftNorm)
+                            val heightNorm = (box.height().toFloat() / safeH).coerceIn(0.005f, 1f - topNorm)
+                            val dedupeKey = "${cleaned}_${(topNorm * 100).toInt()}_${(leftNorm * 100).toInt()}"
+                            if (seenElementKeys.add(dedupeKey)) {
+                                outElements.add(
+                                    OcrTextElement(
+                                        text = cleaned,
+                                        leftNorm = leftNorm,
+                                        topNorm = topNorm,
+                                        widthNorm = widthNorm,
+                                        heightNorm = heightNorm
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             }

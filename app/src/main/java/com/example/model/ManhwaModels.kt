@@ -3,6 +3,45 @@ package com.example.model
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class NormalizedCropRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f
+) {
+    val isFullImage: Boolean
+        get() = left <= 0.001f && top <= 0.001f && right >= 0.999f && bottom >= 0.999f
+
+    val widthFraction: Float
+        get() = (right - left).coerceIn(MIN_FRACTION, 1f)
+
+    val heightFraction: Float
+        get() = (bottom - top).coerceIn(MIN_FRACTION, 1f)
+
+    fun sanitized(): NormalizedCropRect {
+        val l = left.coerceIn(0f, 1f - MIN_FRACTION)
+        val t = top.coerceIn(0f, 1f - MIN_FRACTION)
+        val r = right.coerceIn(l + MIN_FRACTION, 1f)
+        val b = bottom.coerceIn(t + MIN_FRACTION, 1f)
+        return NormalizedCropRect(l, t, r, b)
+    }
+
+    fun rotated90Cw(): NormalizedCropRect {
+        val s = sanitized()
+        return NormalizedCropRect(
+            left = 1f - s.bottom,
+            top = s.left,
+            right = 1f - s.top,
+            bottom = s.right
+        ).sanitized()
+    }
+
+    companion object {
+        const val MIN_FRACTION = 0.05f
+    }
+}
+
+@Serializable
 data class ImportedImage(
     val id: String,
     val uriString: String,
@@ -14,9 +53,18 @@ data class ImportedImage(
     val fileSizeBytes: Long,
     val exifOrientation: Int = 1,
     val manualRotationDegrees: Int = 0,
-    val orderIndex: Int = 0
+    val orderIndex: Int = 0,
+    val cropRect: NormalizedCropRect? = null,
+    val croppedCachePath: String? = null,
+    val croppedWidthPx: Int? = null,
+    val croppedHeightPx: Int? = null,
+    val croppedFileSizeBytes: Long? = null,
+    val cropRevision: Long = 0L
 ) {
-    val effectiveDimensions: Pair<Int, Int>
+    val hasCrop: Boolean
+        get() = croppedCachePath != null && cropRect != null && !cropRect.isFullImage
+
+    val uncroppedOrientedDimensions: Pair<Int, Int>
         get() {
             val exifSwaps = exifOrientation == 5 || exifOrientation == 6 || exifOrientation == 7 || exifOrientation == 8
             val manualSwaps = (manualRotationDegrees % 180) != 0
@@ -26,6 +74,26 @@ data class ImportedImage(
                 widthPx to heightPx
             }
         }
+
+    val effectiveDimensions: Pair<Int, Int>
+        get() = if (hasCrop && croppedWidthPx != null && croppedHeightPx != null) {
+            croppedWidthPx to croppedHeightPx
+        } else {
+            uncroppedOrientedDimensions
+        }
+
+    val effectiveFileSizeBytes: Long
+        get() = if (hasCrop && croppedFileSizeBytes != null && croppedFileSizeBytes > 0L) {
+            croppedFileSizeBytes
+        } else {
+            fileSizeBytes
+        }
+
+    val effectiveExifOrientation: Int
+        get() = if (hasCrop) 1 else exifOrientation
+
+    val effectiveManualRotationDegrees: Int
+        get() = if (hasCrop) 0 else manualRotationDegrees
 
     val formatLabel: String
         get() = when {
@@ -57,8 +125,8 @@ fun estimatePdfSizeBytes(images: List<ImportedImage>, mode: ImageHandlingMode): 
     if (images.isEmpty()) return 0L
     val baseOverhead = 4096L + images.size * 900L
     val imageBytes = images.sumOf { img ->
-        val raw = img.fileSizeBytes.coerceAtLeast(1024L)
-        if (img.formatLabel == "JPG") {
+        val raw = img.effectiveFileSizeBytes.coerceAtLeast(1024L)
+        if (!img.hasCrop && img.formatLabel == "JPG") {
             when (mode) {
                 ImageHandlingMode.ORIGINAL_QUALITY -> raw
                 ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE,
@@ -163,7 +231,8 @@ data class PdfExportConfig(
     val customHeightMm: Float = 297f,
     val background: PageBackground = PageBackground.WHITE,
     val outputFileName: String = "Manhwa_Chapter_01",
-    val pageNumberConfig: PageNumberConfig = PageNumberConfig()
+    val pageNumberConfig: PageNumberConfig = PageNumberConfig(),
+    val enableOcrSearchablePdf: Boolean = false
 )
 
 @Serializable
@@ -193,13 +262,23 @@ data class OcrSettings(
 )
 
 @Serializable
+data class OcrTextElement(
+    val text: String,
+    val leftNorm: Float,
+    val topNorm: Float,
+    val widthNorm: Float,
+    val heightNorm: Float
+)
+
+@Serializable
 data class OcrPageResult(
     val pageNumber: Int,
     val pageLabel: String,
     val imageId: String,
     val displayName: String,
     val extractedText: String,
-    val languagesUsed: List<String>
+    val languagesUsed: List<String>,
+    val textElements: List<OcrTextElement> = emptyList()
 )
 
 @Serializable

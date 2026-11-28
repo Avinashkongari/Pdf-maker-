@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.RotateRight
@@ -75,7 +76,8 @@ fun FullScreenImageViewerDialog(
     pageNumberConfig: PageNumberConfig,
     onRotateImage: (String) -> Unit,
     onRemoveImage: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onCropImage: ((ImportedImage) -> Unit)? = null
 ) {
     if (images.isEmpty()) {
         LaunchedEffect(Unit) { onDismiss() }
@@ -165,7 +167,7 @@ fun FullScreenImageViewerDialog(
                             modifier = Modifier.testTag("viewer_image_name")
                         )
                         Text(
-                            text = "${dims.first}×${dims.second}px • ${currentImage.formatLabel} • ${formatFileSize(currentImage.fileSizeBytes)}",
+                            text = "${dims.first}×${dims.second}px • ${currentImage.formatLabel} • ${formatFileSize(currentImage.effectiveFileSizeBytes)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -188,8 +190,10 @@ fun FullScreenImageViewerDialog(
                 val targetW = (imgDims.first * decodeScale).toInt().coerceAtLeast(1)
                 val targetH = (imgDims.second * decodeScale).toInt().coerceAtLeast(1)
                 val context = LocalContext.current
-                val modelData: Any = img.cachedPath?.let { File(it) }?.takeIf { it.exists() }
+                val modelData: Any = img.croppedCachePath?.takeIf { img.hasCrop }?.let { File(it) }?.takeIf { it.exists() }
+                    ?: img.cachedPath?.let { File(it) }?.takeIf { it.exists() }
                     ?: Uri.parse(img.uriString)
+                val cacheKey = "${img.id}_${img.cropRevision}_${if (img.hasCrop) "crop" else "orig"}_${targetW}x$targetH"
 
                 if (webtoonScrollMode && pageIdx == currentIndex) {
                     val scrollState = rememberScrollState()
@@ -204,6 +208,8 @@ fun FullScreenImageViewerDialog(
                         AsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(modelData)
+                                .memoryCacheKey(cacheKey)
+                                .diskCacheKey(cacheKey)
                                 .size(targetW, targetH)
                                 .scale(Scale.FIT)
                                 .crossfade(120)
@@ -214,7 +220,7 @@ fun FullScreenImageViewerDialog(
                                 .fillMaxWidth()
                                 .aspectRatio(ratio)
                                 .graphicsLayer {
-                                    rotationZ = img.manualRotationDegrees.toFloat()
+                                    rotationZ = img.effectiveManualRotationDegrees.toFloat()
                                 }
                         )
                     }
@@ -248,6 +254,8 @@ fun FullScreenImageViewerDialog(
                         AsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(modelData)
+                                .memoryCacheKey(cacheKey)
+                                .diskCacheKey(cacheKey)
                                 .size(targetW, targetH)
                                 .scale(Scale.FIT)
                                 .crossfade(120)
@@ -262,7 +270,7 @@ fun FullScreenImageViewerDialog(
                                     scaleY = if (pageIdx == currentIndex) zoomScale else 1f
                                     translationX = if (pageIdx == currentIndex) panOffset.x else 0f
                                     translationY = if (pageIdx == currentIndex) panOffset.y else 0f
-                                    rotationZ = img.manualRotationDegrees.toFloat()
+                                    rotationZ = img.effectiveManualRotationDegrees.toFloat()
                                 }
                         )
 
@@ -341,6 +349,21 @@ fun FullScreenImageViewerDialog(
                             modifier = Modifier.size(48.dp)
                         ) {
                             Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in")
+                        }
+                    }
+
+                    if (onCropImage != null) {
+                        IconButton(
+                            onClick = { onCropImage(currentImage) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("viewer_crop_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Crop,
+                                contentDescription = "Crop image",
+                                tint = VioletPrimary
+                            )
                         }
                     }
 

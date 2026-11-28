@@ -1,7 +1,12 @@
+# IDE & Kotlin/Gradle build caches
 *.iml
-.gradle
-.kotlin
-/local.properties
+.gradle/
+.kotlin/
+**/build/
+/build/
+/captures/
+.externalNativeBuild/
+.cxx/
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml
@@ -9,11 +14,23 @@
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 .DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
+
+# Local environment & secrets
 local.properties
 .env
+.env.*
+!.env.example
+
+# Signing keys & keystores (never commit keys to GitHub)
+*.keystore
+*.jks
+*.p12
 debug.keystore
+debug.keystore.base64
+
+# Built APK / AAB artifacts & staging outputs
+*.apk
+*.aab
+releases/
 .build-outputs/
+/public/

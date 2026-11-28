@@ -257,7 +257,10 @@ fun ManhwaPdfMakerApp(
                                 onRemoveImage = viewModel::removeImage,
                                 onClearAll = viewModel::clearAllImages,
                                 onNavigateArrange = { navController.navigate(AppRoute.ImageArrangement) },
-                                onNavigatePreview = { navController.navigate(AppRoute.PdfPreview) }
+                                onNavigatePreview = { navController.navigate(AppRoute.PdfPreview) },
+                                onApplyCrop = { id, rect, rot, done ->
+                                    viewModel.applyImageCrop(id, rect, rot, done)
+                                }
                             )
                         }
 
@@ -271,7 +274,10 @@ fun ManhwaPdfMakerApp(
                                 onSortByName = viewModel::sortImagesByFilename,
                                 onReverseOrder = viewModel::reverseImageOrder,
                                 onNavigateImport = { navigateTopLevel(AppRoute.ImageImport) },
-                                onNavigatePreview = { navController.navigate(AppRoute.PdfPreview) }
+                                onNavigatePreview = { navController.navigate(AppRoute.PdfPreview) },
+                                onApplyCrop = { id, rect, rot, done ->
+                                    viewModel.applyImageCrop(id, rect, rot, done)
+                                }
                             )
                         }
 
@@ -312,7 +318,10 @@ fun ManhwaPdfMakerApp(
                                 onRotateImage = viewModel::rotateImage,
                                 onDeleteImage = viewModel::removeImage,
                                 onBackToEditing = { navController.popBackStack() },
-                                onProceedToExport = { navigateTopLevel(AppRoute.ExportProgress) }
+                                onProceedToExport = { navigateTopLevel(AppRoute.ExportProgress) },
+                                onApplyCrop = { id, rect, rot, done ->
+                                    viewModel.applyImageCrop(id, rect, rot, done)
+                                }
                             )
                         }
 
@@ -327,6 +336,9 @@ fun ManhwaPdfMakerApp(
                                 },
                                 onQualityModeChange = { mode ->
                                     viewModel.updatePdfConfig { it.copy(imageHandlingMode = mode) }
+                                },
+                                onToggleOcrSearchablePdf = { enabled ->
+                                    viewModel.updatePdfConfig { it.copy(enableOcrSearchablePdf = enabled) }
                                 },
                                 onStartExportUri = viewModel::startPdfExport,
                                 onCancelExport = viewModel::cancelPdfExport,
@@ -344,7 +356,7 @@ fun ManhwaPdfMakerApp(
                             ExportCompleteScreen(
                                 exportState = exportState,
                                 pdfConfig = pdfConfig,
-                                rawInputBytes = images.sumOf { it.fileSizeBytes },
+                                rawInputBytes = images.sumOf { it.effectiveFileSizeBytes },
                                 onOpenOcrResults = { navigateTopLevel(AppRoute.OcrSettings) },
                                 onDoneHome = {
                                     viewModel.resetExportState()

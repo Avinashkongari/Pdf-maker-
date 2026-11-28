@@ -112,12 +112,16 @@ fun ThumbnailImage(
     maxDecodePx: Int = 360
 ) {
     val context = LocalContext.current
-    val modelData: Any = image.cachedPath?.let { File(it) }?.takeIf { it.exists() }
+    val modelData: Any = image.croppedCachePath?.takeIf { image.hasCrop }?.let { File(it) }?.takeIf { it.exists() }
+        ?: image.cachedPath?.let { File(it) }?.takeIf { it.exists() }
         ?: Uri.parse(image.uriString)
+    val cacheKey = "${image.id}_${image.cropRevision}_${if (image.hasCrop) "crop" else "orig"}_$maxDecodePx"
 
     AsyncImage(
         model = ImageRequest.Builder(context)
             .data(modelData)
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
             .size(maxDecodePx, maxDecodePx * 2)
             .scale(Scale.FIT)
             .crossfade(150)
@@ -125,7 +129,7 @@ fun ThumbnailImage(
         contentDescription = image.displayName,
         contentScale = contentScale,
         modifier = modifier.graphicsLayer {
-            rotationZ = image.manualRotationDegrees.toFloat()
+            rotationZ = image.effectiveManualRotationDegrees.toFloat()
         }
     )
 }
