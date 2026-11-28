@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,17 +53,26 @@ import com.example.ui.theme.CharcoalSurfaceHigh
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TealTertiary
 import com.example.ui.theme.VioletPrimary
+import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExportCompleteScreen(
     exportState: ExportProgressState,
     pdfConfig: PdfExportConfig,
     onOpenOcrResults: () -> Unit,
     onDoneHome: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    rawInputBytes: Long = 0L
 ) {
     val context = LocalContext.current
     val uriString = exportState.outputUriString
+    val actualSizeFormatted = formatFileSize(exportState.outputSizeBytes)
+    val savingsPercent = if (rawInputBytes > 0L && exportState.outputSizeBytes in 1L until rawInputBytes) {
+        (((rawInputBytes - exportState.outputSizeBytes).toDouble() / rawInputBytes.toDouble()) * 100.0).roundToInt()
+    } else {
+        0
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -107,13 +118,40 @@ fun ExportCompleteScreen(
                         color = VioletPrimary
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         StatusPill(text = "${exportState.totalPages} Pages")
-                        StatusPill(text = formatFileSize(exportState.outputSizeBytes))
+                        StatusPill(
+                            text = "PDF Size: $actualSizeFormatted",
+                            containerColor = CharcoalSurfaceHigh,
+                            contentColor = VioletPrimary,
+                            modifier = Modifier.testTag("actual_pdf_size_pill")
+                        )
+                        StatusPill(
+                            text = pdfConfig.imageHandlingMode.title,
+                            containerColor = CharcoalSurfaceHigh,
+                            contentColor = TealTertiary
+                        )
                         StatusPill(
                             text = "VERIFIED",
                             containerColor = CharcoalSurfaceHigh,
-                            contentColor = TealTertiary
+                            contentColor = SuccessGreen
+                        )
+                    }
+
+                    if (rawInputBytes > 0L) {
+                        val sizeSummary = if (savingsPercent > 0) {
+                            "Input: ${formatFileSize(rawInputBytes)} → PDF: $actualSizeFormatted ($savingsPercent% smaller)"
+                        } else {
+                            "Input: ${formatFileSize(rawInputBytes)} • Actual PDF Size: $actualSizeFormatted"
+                        }
+                        Text(
+                            text = sizeSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (savingsPercent > 0) TealTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("export_size_comparison_text")
                         )
                     }
 

@@ -62,9 +62,11 @@ import com.example.model.PdfPageSizePreset
 import com.example.model.VerticalAlign
 import com.example.ui.components.LivePagePreviewCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
 import com.example.ui.theme.CharcoalOutline
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.CharcoalSurfaceHigh
+import com.example.ui.theme.TealTertiary
 import com.example.ui.theme.VioletPrimary
 import kotlin.math.roundToInt
 
@@ -137,7 +139,7 @@ fun PdfSettingsScreen(
                 ) {
                     SectionHeader(
                         title = "Image Quality Mode",
-                        subtitle = "Lossless preservation — zero resolution downgrade",
+                        subtitle = "Original resolution preserved — zero filters",
                         icon = Icons.Default.HighQuality
                     )
 
@@ -167,11 +169,26 @@ fun PdfSettingsScreen(
                                     selected = selected,
                                     onClick = { onUpdateConfig { it.copy(imageHandlingMode = mode) } }
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (mode == ImageHandlingMode.ORIGINAL_QUALITY) "${mode.title} (Default)" else mode.title,
-                                        style = MaterialTheme.typography.titleSmall
-                                    )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (mode == ImageHandlingMode.ORIGINAL_QUALITY) "${mode.title} (Default)" else mode.title,
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        if (mode == ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE) {
+                                            StatusPill(
+                                                text = "SMALLER PDF",
+                                                containerColor = TealTertiary.copy(alpha = 0.16f),
+                                                contentColor = TealTertiary
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = mode.description,
                                         style = MaterialTheme.typography.bodySmall,

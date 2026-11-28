@@ -325,6 +325,9 @@ fun ManhwaPdfMakerApp(
                                 onFilenameChange = { name ->
                                     viewModel.updatePdfConfig { it.copy(outputFileName = name) }
                                 },
+                                onQualityModeChange = { mode ->
+                                    viewModel.updatePdfConfig { it.copy(imageHandlingMode = mode) }
+                                },
                                 onStartExportUri = viewModel::startPdfExport,
                                 onCancelExport = viewModel::cancelPdfExport,
                                 onResetExportState = viewModel::resetExportState,
@@ -341,6 +344,7 @@ fun ManhwaPdfMakerApp(
                             ExportCompleteScreen(
                                 exportState = exportState,
                                 pdfConfig = pdfConfig,
+                                rawInputBytes = images.sumOf { it.fileSizeBytes },
                                 onOpenOcrResults = { navigateTopLevel(AppRoute.OcrSettings) },
                                 onDoneHome = {
                                     viewModel.resetExportState()

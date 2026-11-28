@@ -4,8 +4,11 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
@@ -32,18 +36,23 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.ExportProgressState
 import com.example.model.ExportStatus
+import com.example.model.ImageHandlingMode
 import com.example.model.ImportedImage
 import com.example.model.OcrSettings
 import com.example.model.PdfExportConfig
+import com.example.model.estimatePdfSizeBytes
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatFileSize
@@ -52,9 +61,11 @@ import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.CharcoalSurfaceHigh
 import com.example.ui.theme.ErrorContainerDark
 import com.example.ui.theme.ErrorCoral
+import com.example.ui.theme.TealTertiary
 import com.example.ui.theme.VioletPrimary
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExportProgressScreen(
     images: List<ImportedImage>,
@@ -62,6 +73,7 @@ fun ExportProgressScreen(
     ocrSettings: OcrSettings,
     exportState: ExportProgressState,
     onFilenameChange: (String) -> Unit,
+    onQualityModeChange: (ImageHandlingMode) -> Unit = {},
     onStartExportUri: (Uri) -> Unit,
     onCancelExport: () -> Unit,
     onResetExportState: () -> Unit,
@@ -84,9 +96,15 @@ fun ExportProgressScreen(
     }
 
     val isRunning = exportState.status == ExportStatus.RUNNING || exportState.status == ExportStatus.VALIDATING
+    val rawInputBytes = remember(images) { images.sumOf { it.fileSizeBytes } }
+    val estimatedPdfBytes = remember(images, pdfConfig.imageHandlingMode) {
+        estimatePdfSizeBytes(images, pdfConfig.imageHandlingMode)
+    }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("export_progress_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -102,7 +120,11 @@ fun ExportProgressScreen(
                 ) {
                     SectionHeader(
                         title = "Export Single PDF",
-                        subtitle = "Streaming lossless writer • SAF verified",
+                        subtitle = if (pdfConfig.imageHandlingMode == ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE) {
+                            "High-quality compact writer • SAF verified"
+                        } else {
+                            "Streaming lossless writer • SAF verified"
+                        },
                         icon = Icons.Default.PictureAsPdf
                     )
 
@@ -121,20 +143,118 @@ fun ExportProgressScreen(
                             .testTag("export_filename_input")
                     )
 
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         StatusPill(text = "${images.size} Pages")
-                        StatusPill(text = pdfConfig.imageHandlingMode.title)
+                        StatusPill(
+                            text = pdfConfig.imageHandlingMode.title,
+                            containerColor = CharcoalSurfaceHigh,
+                            contentColor = if (pdfConfig.imageHandlingMode == ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE) {
+                                TealTertiary
+                            } else {
+                                VioletPrimary
+                            }
+                        )
                         StatusPill(text = if (ocrSettings.enabled) "OCR ON" else "OCR OFF")
                     }
 
                     Text(
-                        text = "Raw Input Size: ${formatFileSize(images.sumOf { it.fileSizeBytes })} • Page Size: ${pdfConfig.pageSizePreset.label}",
+                        text = "Raw Input: ${formatFileSize(rawInputBytes)} • Page Size: ${pdfConfig.pageSizePreset.label}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    if (images.isNotEmpty()) {
+                        Text(
+                            text = "Estimated PDF Size: ~${formatFileSize(estimatedPdfBytes)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TealTertiary,
+                            modifier = Modifier.testTag("estimated_pdf_size_text")
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = CharcoalSurface),
+                border = BorderStroke(1.dp, CharcoalOutline)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SectionHeader(
+                        title = "Export Quality",
+                        subtitle = "Original resolution preserved • Zero filters",
+                        icon = Icons.Default.HighQuality
+                    )
+
+                    ImageHandlingMode.entries.forEach { mode ->
+                        val selected = pdfConfig.imageHandlingMode == mode
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (selected) VioletPrimary.copy(alpha = 0.14f) else CharcoalSurfaceHigh
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) VioletPrimary else CharcoalOutline
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(enabled = !isRunning) { onQualityModeChange(mode) }
+                                .testTag("export_quality_mode_${mode.name}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    enabled = !isRunning,
+                                    onClick = { onQualityModeChange(mode) }
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (mode == ImageHandlingMode.ORIGINAL_QUALITY) {
+                                                "${mode.title} (Default)"
+                                            } else {
+                                                mode.title
+                                            },
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        if (mode == ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE) {
+                                            StatusPill(
+                                                text = "SMALLER PDF",
+                                                containerColor = TealTertiary.copy(alpha = 0.16f),
+                                                contentColor = TealTertiary
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = mode.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

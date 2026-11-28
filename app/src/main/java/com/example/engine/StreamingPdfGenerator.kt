@@ -158,7 +158,12 @@ class StreamingPdfGenerator(
                     objId = contentObjId,
                     dictEntries = emptyMap(),
                     rawStream = contentBytes,
-                    compress = true
+                    compress = true,
+                    compressionLevel = if (config.imageHandlingMode == ImageHandlingMode.ORIGINAL_QUALITY) {
+                        Deflater.DEFAULT_COMPRESSION
+                    } else {
+                        Deflater.BEST_COMPRESSION
+                    }
                 )
 
                 val pageObjId = nextObjectId++
@@ -248,7 +253,7 @@ class StreamingPdfGenerator(
         if (isJpeg) {
             val jpegInfo = JpegHeaderParser.inspect(rawBytes)
             if (jpegInfo != null && jpegInfo.isStandardBaselineOrProgressive) {
-                val jpegPayload = if (mode == ImageHandlingMode.OPTIMIZED_LOSSLESS) {
+                val jpegPayload = if (mode != ImageHandlingMode.ORIGINAL_QUALITY) {
                     JpegHeaderParser.stripMetadataLosslessly(rawBytes)
                 } else {
                     rawBytes
@@ -284,10 +289,11 @@ class StreamingPdfGenerator(
             val height = bitmap.height
             val rowPixels = IntArray(width)
 
+            val optimizeCompression = mode != ImageHandlingMode.ORIGINAL_QUALITY
             var hasTransparency = false
-            var isGrayscale = (mode == ImageHandlingMode.OPTIMIZED_LOSSLESS)
+            var isGrayscale = optimizeCompression
 
-            if (bitmap.hasAlpha() || mode == ImageHandlingMode.OPTIMIZED_LOSSLESS) {
+            if (bitmap.hasAlpha() || optimizeCompression) {
                 for (y in 0 until height) {
                     bitmap.getPixels(rowPixels, 0, width, 0, y, width, 1)
                     for (x in 0 until width) {
@@ -312,7 +318,7 @@ class StreamingPdfGenerator(
                 smaskObjId = nextObjIdProvider()
                 val alphaFile = File.createTempFile("alpha_", ".flate", cacheDir)
                 try {
-                    val deflaterLevel = if (mode == ImageHandlingMode.OPTIMIZED_LOSSLESS) Deflater.BEST_COMPRESSION else Deflater.DEFAULT_COMPRESSION
+                    val deflaterLevel = if (optimizeCompression) Deflater.BEST_COMPRESSION else Deflater.DEFAULT_COMPRESSION
                     val alphaOut = FileOutputStream(alphaFile)
                     val deflater = Deflater(deflaterLevel)
                     DeflaterOutputStream(alphaOut, deflater, 16384).use { dos ->
@@ -348,14 +354,15 @@ class StreamingPdfGenerator(
 
             // Stream lossless Flate-compressed pixel data row by row to temp file so RAM stays tiny even for huge 4K x 12K webtoon strips!
             val pixelFile = File.createTempFile("px_", ".flate", cacheDir)
+            var highQualityJpegFile: File? = null
             try {
-                val usePredictor = mode == ImageHandlingMode.OPTIMIZED_LOSSLESS
+                val usePredictor = optimizeCompression
                 val channels = if (isGrayscale) 1 else 3
-                val deflaterLevel = if (mode == ImageHandlingMode.OPTIMIZED_LOSSLESS) Deflater.BEST_COMPRESSION else Deflater.DEFAULT_COMPRESSION
+                val deflaterLevel = if (optimizeCompression) Deflater.BEST_COMPRESSION else Deflater.DEFAULT_COMPRESSION
                 val deflater = Deflater(deflaterLevel)
                 DeflaterOutputStream(FileOutputStream(pixelFile), deflater, 32768).use { dos ->
                     val rowBytes = ByteArray(width * channels)
-                    var prevRowBytes = if (usePredictor) ByteArray(width * channels) else null
+                    val prevRowBytes = if (usePredictor) ByteArray(width * channels) else null
                     val filteredRow = if (usePredictor) ByteArray(1 + width * channels) else null
 
                     for (y in 0 until height) {
@@ -391,7 +398,39 @@ class StreamingPdfGenerator(
                 }
                 deflater.end()
 
-                val streamLen = pixelFile.length()
+                // In High Quality + Small Size mode, for opaque full-color PNG/WEBP images, compare lossless
+                // predictor Flate against a high-quality (Q=92) JPEG at exact original pixel dimensions (no filters,
+                // no color edits) and embed whichever stream is smaller. Grayscale & transparent images stay lossless.
+                val flateLen = pixelFile.length()
+                var useCompactHighQualityJpeg = false
+                if (mode == ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE && !hasTransparency && !isGrayscale) {
+                    val candidateFile = File.createTempFile("hq_", ".jpg", cacheDir)
+                    highQualityJpegFile = candidateFile
+                    val encodedOk = FileOutputStream(candidateFile).use { fos ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                    }
+                    if (encodedOk && candidateFile.length() in 1L until flateLen) {
+                        useCompactHighQualityJpeg = true
+                    }
+                }
+
+                if (useCompactHighQualityJpeg && highQualityJpegFile != null) {
+                    val jpegLen = highQualityJpegFile.length()
+                    offsets[imageObjId] = out.bytesWritten
+                    val imgHeader = "$imageObjId 0 obj\n<< /Type /XObject /Subtype /Image /Width $width /Height $height /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length $jpegLen >>\nstream\n"
+                    out.write(imgHeader.toByteArray(StandardCharsets.US_ASCII))
+                    FileInputStream(highQualityJpegFile).use { fis ->
+                        val buf = ByteArray(32768)
+                        while (true) {
+                            val read = fis.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                        }
+                    }
+                    out.write("\nendstream\nendobj\n".toByteArray(StandardCharsets.US_ASCII))
+                    return smaskObjId
+                }
+
                 val colorSpace = if (isGrayscale) "/DeviceGray" else "/DeviceRGB"
                 val decodeParms = if (usePredictor) {
                     " /DecodeParms << /Predictor 12 /Colors $channels /BitsPerComponent 8 /Columns $width >>"
@@ -399,7 +438,7 @@ class StreamingPdfGenerator(
                 val smaskEntry = if (smaskObjId != null) " /SMask $smaskObjId 0 R" else ""
 
                 offsets[imageObjId] = out.bytesWritten
-                val imgHeader = "$imageObjId 0 obj\n<< /Type /XObject /Subtype /Image /Width $width /Height $height /ColorSpace $colorSpace /BitsPerComponent 8 /Filter /FlateDecode$decodeParms$smaskEntry /Length $streamLen >>\nstream\n"
+                val imgHeader = "$imageObjId 0 obj\n<< /Type /XObject /Subtype /Image /Width $width /Height $height /ColorSpace $colorSpace /BitsPerComponent 8 /Filter /FlateDecode$decodeParms$smaskEntry /Length $flateLen >>\nstream\n"
                 out.write(imgHeader.toByteArray(StandardCharsets.US_ASCII))
                 FileInputStream(pixelFile).use { fis ->
                     val buf = ByteArray(32768)
@@ -413,6 +452,7 @@ class StreamingPdfGenerator(
                 return smaskObjId
             } finally {
                 runCatching { pixelFile.delete() }
+                runCatching { highQualityJpegFile?.delete() }
             }
         } finally {
             if (!bitmap.isRecycled) {
@@ -468,11 +508,14 @@ class StreamingPdfGenerator(
         objId: Int,
         dictEntries: Map<String, String>,
         rawStream: ByteArray,
-        compress: Boolean
+        compress: Boolean,
+        compressionLevel: Int = Deflater.DEFAULT_COMPRESSION
     ) {
         val payload = if (compress) {
             val baos = ByteArrayOutputStream()
-            DeflaterOutputStream(baos, Deflater(Deflater.DEFAULT_COMPRESSION)).use { it.write(rawStream) }
+            val deflater = Deflater(compressionLevel)
+            DeflaterOutputStream(baos, deflater).use { it.write(rawStream) }
+            deflater.end()
             baos.toByteArray()
         } else {
             rawStream

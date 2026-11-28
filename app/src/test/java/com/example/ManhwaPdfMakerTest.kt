@@ -22,6 +22,8 @@ import com.example.engine.OnDeviceOcrEngine
 import com.example.engine.PageLayoutCalculator
 import com.example.engine.PdfValidator
 import com.example.engine.StreamingPdfGenerator
+import com.example.model.ExportProgressState
+import com.example.model.ExportStatus
 import com.example.model.ImageHandlingMode
 import com.example.model.ImportedImage
 import com.example.model.OcrLanguage
@@ -34,6 +36,9 @@ import com.example.model.PageNumberPosition
 import com.example.model.PageNumberPrefix
 import com.example.model.PdfExportConfig
 import com.example.model.PdfPageSizePreset
+import com.example.model.estimatePdfSizeBytes
+import com.example.ui.screens.ExportCompleteScreen
+import com.example.ui.screens.ExportProgressScreen
 import com.example.ui.screens.ImageImportScreen
 import com.example.ui.screens.OcrSettingsScreen
 import com.example.ui.screens.PdfSettingsScreen
@@ -472,5 +477,133 @@ class ManhwaPdfMakerTest {
         composeRule.onNodeWithTag("viewer_close_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("full_image_viewer_dialog").assertDoesNotExist()
+    }
+
+    @Test
+    fun `test High Quality Small Size preserves resolution avoids JPEG re-encode and shrinks complex color PNG`() = runTest {
+        // Create a rich gradient/textured opaque color PNG where lossless RGB Flate is large
+        val w = 320
+        val h = 480
+        val colorPng = File(tempFolder.root, "detailed_panel.png")
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val r = ((x * 7 + y * 3 + (x xor y)) and 0xFF)
+                val g = ((x * 5 + y * 11 + (x * y / 17)) and 0xFF)
+                val b = ((x * 13 + y * 2 + ((x + y) xor 0x5A)) and 0xFF)
+                bmp.setPixel(x, y, Color.rgb(r, g, b))
+            }
+        }
+        FileOutputStream(colorPng).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+
+        val jpgFile = createSyntheticBitmapFile("existing_photo.jpg", w, h, Bitmap.CompressFormat.JPEG, 92)
+        val grayPng = createSyntheticBitmapFile("manga_gray.png", w, h, Bitmap.CompressFormat.PNG, 100, grayscale = true)
+
+        val images = listOf(
+            ImportedImage("c_png", colorPng.toURI().toString(), colorPng.absolutePath, "detailed_panel.png", "image/png", w, h, colorPng.length(), orderIndex = 0),
+            ImportedImage("e_jpg", jpgFile.toURI().toString(), jpgFile.absolutePath, "existing_photo.jpg", "image/jpeg", w, h, jpgFile.length(), orderIndex = 1),
+            ImportedImage("g_png", grayPng.toURI().toString(), grayPng.absolutePath, "manga_gray.png", "image/png", w, h, grayPng.length(), orderIndex = 2)
+        )
+        val fileMap = mapOf("c_png" to colorPng, "e_jpg" to jpgFile, "g_png" to grayPng)
+        val generator = StreamingPdfGenerator(FileBackedInputProvider(fileMap))
+
+        val origOut = File(tempFolder.root, "hq_orig.pdf")
+        val smallOut = File(tempFolder.root, "hq_small.pdf")
+
+        generator.generatePdf(images, PdfExportConfig(imageHandlingMode = ImageHandlingMode.ORIGINAL_QUALITY), origOut)
+        generator.generatePdf(images, PdfExportConfig(imageHandlingMode = ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE), smallOut)
+
+        val origReport = PdfValidator.validatePdfFile(origOut, expectedPages = 3)
+        val smallReport = PdfValidator.validatePdfFile(smallOut, expectedPages = 3)
+        assertTrue(origReport.message, origReport.isValid)
+        assertTrue(smallReport.message, smallReport.isValid)
+
+        val smallText = String(smallOut.readBytes(), StandardCharsets.ISO_8859_1)
+        // Original pixel dimensions strictly preserved on all pages
+        val dimMatches = Regex("/Width 320 /Height 480").findAll(smallText).count()
+        assertEquals("All 3 images must preserve exact 320x480 resolution", 3, dimMatches)
+        // Grayscale PNG remains lossless DeviceGray with Predictor 12
+        assertTrue("Grayscale PNG should stay lossless DeviceGray", smallText.contains("/ColorSpace /DeviceGray"))
+        assertTrue("Lossless predictor should be used for grayscale PNG", smallText.contains("/Predictor 12"))
+        // Existing JPEG bytes passed through without re-encoding (stripped payload matches)
+        val strippedJpg = com.example.engine.JpegHeaderParser.stripMetadataLosslessly(jpgFile.readBytes())
+        assertTrue(
+            "Existing JPEG scan data must be preserved without re-encoding",
+            smallText.contains(String(strippedJpg, StandardCharsets.ISO_8859_1))
+        )
+        // Overall PDF size should be smaller than Original Quality on detailed color PNG
+        assertTrue(
+            "High Quality + Small Size (${smallOut.length()} B) must be smaller than Original Quality (${origOut.length()} B)",
+            smallOut.length() < origOut.length()
+        )
+    }
+
+    @Test
+    fun `test ExportProgressScreen quality toggle and ExportCompleteScreen actual size display`() {
+        val (images, _) = buildImportedList(3, mixedFormats = true)
+        var latestConfig = PdfExportConfig(imageHandlingMode = ImageHandlingMode.ORIGINAL_QUALITY)
+
+        val estOrig = estimatePdfSizeBytes(images, ImageHandlingMode.ORIGINAL_QUALITY)
+        val estSmall = estimatePdfSizeBytes(images, ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE)
+        assertTrue("Estimated size for High Quality + Small Size should be smaller than Original Quality", estSmall < estOrig)
+
+        composeRule.setContent {
+            var config by remember { mutableStateOf(latestConfig) }
+            ManhwaPdfMakerTheme {
+                ExportProgressScreen(
+                    images = images,
+                    pdfConfig = config,
+                    ocrSettings = OcrSettings(enabled = false),
+                    exportState = ExportProgressState(),
+                    onFilenameChange = {},
+                    onQualityModeChange = { mode ->
+                        config = config.copy(imageHandlingMode = mode)
+                        latestConfig = config
+                    },
+                    onStartExportUri = {},
+                    onCancelExport = {},
+                    onResetExportState = {},
+                    onNavigateComplete = {},
+                    onNavigateBack = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("estimated_pdf_size_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("export_progress_list").performScrollToIndex(1)
+        composeRule.onNodeWithTag("export_quality_mode_HIGH_QUALITY_SMALL_SIZE").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE, latestConfig.imageHandlingMode)
+
+        composeRule.onNodeWithTag("export_quality_mode_ORIGINAL_QUALITY").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(ImageHandlingMode.ORIGINAL_QUALITY, latestConfig.imageHandlingMode)
+    }
+
+    @Test
+    fun `test ExportCompleteScreen shows actual PDF size and savings comparison`() {
+        composeRule.setContent {
+            ManhwaPdfMakerTheme {
+                ExportCompleteScreen(
+                    exportState = ExportProgressState(
+                        status = ExportStatus.COMPLETED,
+                        totalPages = 10,
+                        outputFileName = "Manhwa_Ch_01",
+                        outputSizeBytes = 1_200_000L,
+                        validationSummary = "Verified 10 pages"
+                    ),
+                    pdfConfig = PdfExportConfig(imageHandlingMode = ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE),
+                    rawInputBytes = 2_400_000L,
+                    onOpenOcrResults = {},
+                    onDoneHome = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("actual_pdf_size_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("export_size_comparison_text").assertIsDisplayed()
     }
 }

@@ -43,10 +43,36 @@ enum class ImageHandlingMode(val title: String, val description: String) {
         title = "Original Quality",
         description = "Preserves exact pixel dimensions, lossless PNG/WEBP streams, and raw JPEG data without recompression."
     ),
+    HIGH_QUALITY_SMALL_SIZE(
+        title = "High Quality + Small Size",
+        description = "Keeps original resolution & sharp visuals. Preserves existing JPEGs without re-encoding and applies smart compression for smaller PDFs."
+    ),
     OPTIMIZED_LOSSLESS(
         title = "Optimized Lossless",
         description = "Mathematically identical pixels with maximum Deflate predictor & grayscale detection to trim PDF overhead."
     )
+}
+
+fun estimatePdfSizeBytes(images: List<ImportedImage>, mode: ImageHandlingMode): Long {
+    if (images.isEmpty()) return 0L
+    val baseOverhead = 4096L + images.size * 900L
+    val imageBytes = images.sumOf { img ->
+        val raw = img.fileSizeBytes.coerceAtLeast(1024L)
+        if (img.formatLabel == "JPG") {
+            when (mode) {
+                ImageHandlingMode.ORIGINAL_QUALITY -> raw
+                ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE,
+                ImageHandlingMode.OPTIMIZED_LOSSLESS -> (raw * 0.96).toLong().coerceAtLeast(1024L)
+            }
+        } else {
+            when (mode) {
+                ImageHandlingMode.ORIGINAL_QUALITY -> (raw * 1.15).toLong().coerceAtLeast(2048L)
+                ImageHandlingMode.HIGH_QUALITY_SMALL_SIZE -> (raw * 0.45).toLong().coerceAtLeast(1024L)
+                ImageHandlingMode.OPTIMIZED_LOSSLESS -> (raw * 0.88).toLong().coerceAtLeast(1024L)
+            }
+        }
+    }
+    return baseOverhead + imageBytes
 }
 
 @Serializable
